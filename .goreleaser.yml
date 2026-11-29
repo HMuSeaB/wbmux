@@ -67,6 +67,7 @@ checksum:
 
 changelog:
   sort: desc
+  use: git
   filters:
     exclude:
       - '^chore'
