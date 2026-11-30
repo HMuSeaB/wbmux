@@ -517,3 +517,53 @@ func TestEmbedStatsTextPaceAhead(t *testing.T) {
 		t.Errorf("Pace 缺省时胶囊等级应保持现有逻辑（空），得到 %q", level)
 	}
 }
+
+// TestEmbedStatsTextDoubleRecordIsNotLocal 钉住胶囊侧的同一条规矩：
+// 网关请求会被记两遍，本地那条晚 2 秒；按老逻辑会判成"国内自带直连"，
+// 中段的速率也就丢了（2026-11-30 实测）。
+func TestEmbedStatsTextDoubleRecordIsNotLocal(t *testing.T) {
+	now := time.Now()
+	gatewayaudit.Default().RecordRequest(gatewayaudit.Record{
+		ModelRequested:   "deepseek-v4.1-flash-sg",
+		PromptTokens:     120000,
+		CompletionTokens: 400,
+		TotalTokens:      120400,
+		StatusCode:       200,
+		IsStream:         true,
+		DurationMs:       4000,
+		TTFTMs:           1000,
+		Timestamp:        now,
+	})
+
+	// 同一轮，daemon 读会话文件生成的本地记录（晚 2 秒、token 数相同）。
+	m := &sessiontelemetry.SessionMetric{
+		Model:            "Deepseek-V4.1-Flash（国际 · 0.11x）",
+		Side:             "cn",
+		Timestamp:        now.Add(2 * time.Second),
+		PromptTokens:     120000,
+		CompletionTokens: 400,
+		TotalTokens:      120400,
+	}
+	text, _ := embedStatsTextFrom(gatewayaudit.Default().GetSummary(5), m, nil, nil, embedstats.NewLastHold[lastSample]())
+	if strings.Contains(text, "120k") == false {
+		t.Fatalf("应显示 120k，得到 %q", text)
+	}
+	// 判成直连时中段是模型名；判成网关时中段是速率。这里断言没被当成直连。
+	if strings.Contains(text, "国际 · 0.11x") {
+		t.Errorf("同一轮不该被标成国内自带直连，得到 %q", text)
+	}
+
+	// 上下文超过 256k 时胶囊要直接说"建议开新对话"。
+	gatewayaudit.Default().RecordRequest(gatewayaudit.Record{
+		ModelRequested: "deepseek-v4.1-flash-sg", PromptTokens: 300000, CompletionTokens: 40,
+		TotalTokens: 300040, StatusCode: 200, IsStream: true, DurationMs: 5000, TTFTMs: 4000,
+		Timestamp: time.Now(),
+	})
+	text, level := embedStatsText(nil, nil, nil, nil)
+	if !strings.Contains(text, "建议开新对话") {
+		t.Errorf("300k 时应提示开新对话，得到 %q", text)
+	}
+	if level != "warn" {
+		t.Errorf("300k 应为 warn 等级，得到 %q", level)
+	}
+}

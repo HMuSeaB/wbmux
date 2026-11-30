@@ -12,6 +12,7 @@ import (
 
 	"github.com/HMuSeaB/wbmux/internal/embedstats"
 	"github.com/HMuSeaB/wbmux/internal/gatewayaudit"
+	"github.com/HMuSeaB/wbmux/internal/sessiontelemetry"
 	"github.com/HMuSeaB/wbmux/internal/usage"
 	"github.com/HMuSeaB/wbmux/internal/variant"
 )
@@ -586,5 +587,146 @@ func TestContextLimitFor(t *testing.T) {
 	}
 	if got := s.contextLimitFor("zero-ctx"); got != 0 {
 		t.Errorf("Ctx 为 0 的模型应被视为无数据，得到 %d", got)
+	}
+}
+
+// TestSelectLastRecordPrefersGatewayOnDoubleRecord 钉住"指认哪条"：
+// 经网关的请求会被记两遍（网关一条带速率，daemon 读会话文件一条
+// Source=local），本地那条晚几秒。以前直接取最新，面板把走国际后端的
+// 请求标成"本地直连 · 国内自带"（2026-11-30 实测）。
+func TestSelectLastRecordPrefersGatewayOnDoubleRecord(t *testing.T) {
+	now := time.Now()
+	gw := gatewayaudit.Record{
+		Timestamp: now, ModelRequested: "deepseek-v4.1-flash-sg",
+		PromptTokens: 235450, CompletionTokens: 282, IsStream: true, StatusCode: 200,
+	}
+	local := gatewayaudit.Record{
+		Timestamp: now.Add(2 * time.Second), ModelRequested: "Deepseek-V4.1-Flash（国际 · 0.11x）",
+		PromptTokens: 235450, CompletionTokens: 282, StatusCode: 200, Source: "local",
+	}
+
+	// 账本按时间倒序：最新的 local 在前。
+	got := selectLastRecord([]gatewayaudit.Record{local, gw})
+	if got.Source == "local" || got.ModelRequested != "deepseek-v4.1-flash-sg" {
+		t.Errorf("同一轮应取网关那条，得到 %+v", got)
+	}
+
+	// 真的直连（网关那条是很久以前的）时仍要认本地记录。
+	oldGw := gw
+	oldGw.Timestamp = now.Add(-5 * time.Minute)
+	oldGw.PromptTokens = 1000
+	if got := selectLastRecord([]gatewayaudit.Record{local, oldGw}); got.Source != "local" {
+		t.Errorf("不同轮应保留本地记录，得到 %+v", got)
+	}
+
+	// token 数不同 → 不是同一轮，别硬套网关记录。
+	diff := local
+	diff.PromptTokens = 999999
+	if got := selectLastRecord([]gatewayaudit.Record{diff, gw}); got.Source != "local" {
+		t.Errorf("token 数不同不能当成同一轮，得到 %+v", got)
+	}
+
+	// 最新本来就是网关记录 → 原样返回。
+	if got := selectLastRecord([]gatewayaudit.Record{gw, local}); got.Source == "local" {
+		t.Errorf("网关记录在最新位置时不该被换掉，得到 %+v", got)
+	}
+}
+
+// TestEmbedStatsRecentCarriesContextScale 钉住面板能拿到会话体积分级：
+// 网关早就记了 overload，但以前没往面板吐，界面上看不到任何提示。
+func TestEmbedStatsRecentCarriesContextScale(t *testing.T) {
+	s := newQuotaTestServer(t)
+	gatewayaudit.Default().RecordRequest(gatewayaudit.Record{
+		ModelRequested:   "deepseek-v4.1-flash-sg",
+		PromptTokens:     350000,
+		CompletionTokens: 120,
+		TotalTokens:      350120,
+		StatusCode:       200,
+		IsStream:         true,
+		DurationMs:       5000,
+		TTFTMs:           4000,
+		ContextScale:     "overload",
+		Timestamp:        time.Now(),
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/embed/stats", nil)
+	rec := httptest.NewRecorder()
+	s.handleEmbedStats(rec, req)
+	var resp struct {
+		Last   map[string]any   `json:"last"`
+		Recent []map[string]any `json:"recent"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应无法解析: %v", err)
+	}
+	if resp.Last["contextScale"] != "overload" {
+		t.Errorf("last.contextScale 应为 overload，得到 %v", resp.Last["contextScale"])
+	}
+	if len(resp.Recent) == 0 || resp.Recent[0]["contextScale"] != "overload" {
+		t.Errorf("recent[0].contextScale 应为 overload，得到 %v", resp.Recent)
+	}
+}
+
+// TestEmbedStatsFusionDoesNotMistakeGatewayForLocal 钉住面板第二条融合路径：
+// 会话文件里的用量比账本最新一条晚 2 秒、token 数完全相同时，那是同一轮
+// 网关请求的影子记录，不是"国内自带直连"。老逻辑只看时间，会把
+// deepseek-v4.1-flash-sg 标成 local/cn（2026-11-30 实测）。
+func TestEmbedStatsFusionDoesNotMistakeGatewayForLocal(t *testing.T) {
+	now := time.Now()
+	gatewayaudit.Default().RecordRequest(gatewayaudit.Record{
+		ModelRequested:   "deepseek-v4.1-flash-sg",
+		PromptTokens:     300000,
+		CompletionTokens: 90,
+		TotalTokens:      300090,
+		StatusCode:       200,
+		IsStream:         true,
+		DurationMs:       5000,
+		TTFTMs:           4000,
+		ContextScale:     "overload",
+		Timestamp:        now,
+	})
+
+	s := newQuotaTestServer(t)
+	s.latestSessionFn = func() *sessiontelemetry.SessionMetric {
+		return &sessiontelemetry.SessionMetric{
+			Model: "Deepseek-V4.1-Flash（国际 · 0.11x）", Side: "cn",
+			Timestamp:    now.Add(2 * time.Second),
+			PromptTokens: 300000, CompletionTokens: 90, TotalTokens: 300090,
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/embed/stats", nil)
+	rec := httptest.NewRecorder()
+	s.handleEmbedStats(rec, req)
+	var resp struct {
+		Last map[string]any `json:"last"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应无法解析: %v", err)
+	}
+	if resp.Last["source"] == "local" {
+		t.Errorf("同一轮不该判成直连，得到 %v", resp.Last)
+	}
+	if resp.Last["contextScale"] != "overload" {
+		t.Errorf("应带 overload 分级，得到 %v", resp.Last["contextScale"])
+	}
+
+	// 真正的直连（token 数对不上）仍要认本地记录，并且要带分级。
+	s.latestSessionFn = func() *sessiontelemetry.SessionMetric {
+		return &sessiontelemetry.SessionMetric{
+			Model: "DeepSeek-V4.1-Flash", Side: "cn",
+			Timestamp:    now.Add(30 * time.Second),
+			PromptTokens: 123456, CompletionTokens: 10, TotalTokens: 123466,
+		}
+	}
+	rec = httptest.NewRecorder()
+	s.handleEmbedStats(rec, httptest.NewRequest(http.MethodGet, "/api/embed/stats", nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("响应无法解析: %v", err)
+	}
+	if resp.Last["source"] != "local" {
+		t.Errorf("真直连应保留 local，得到 %v", resp.Last)
+	}
+	if resp.Last["contextScale"] != "heavy" {
+		t.Errorf("123k 应为 heavy，得到 %v", resp.Last["contextScale"])
 	}
 }

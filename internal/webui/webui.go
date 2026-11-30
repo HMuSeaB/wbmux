@@ -33,6 +33,7 @@ import (
 	"github.com/HMuSeaB/wbmux/internal/growth"
 	"github.com/HMuSeaB/wbmux/internal/netroute"
 	"github.com/HMuSeaB/wbmux/internal/runner"
+	"github.com/HMuSeaB/wbmux/internal/sessiontelemetry"
 	"github.com/HMuSeaB/wbmux/internal/telemetry"
 	"github.com/HMuSeaB/wbmux/internal/usage"
 	"github.com/HMuSeaB/wbmux/internal/variant"
@@ -173,6 +174,9 @@ type Server struct {
 	// 测试必须给假实现：客户端宿主就是 wbmux.exe 本身，整包测试真跑
 	// 一次会把本机正在用的实例关掉（2026-11-22 实测被带走）。
 	terminateClientFn func(exe string) (int, error)
+	// latestSessionFn 覆盖"最近一次会话用量"（面板双源融合用）。
+	// 没有它，面板的网关/直连判定只能拿真实会话文件撞，测不了。
+	latestSessionFn func() *sessiontelemetry.SessionMetric
 
 	// 网关模式（POST /v1/messages）的三个测试接缝：零值走环境变量
 	// WBMUX_GATEWAY_UPSTREAM / WBMUX_GATEWAY_API_KEY / WBMUX_GATEWAY_BEARER。

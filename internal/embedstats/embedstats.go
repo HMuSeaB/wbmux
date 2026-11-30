@@ -18,6 +18,28 @@ const (
 	ContextBadTokens  = 512_000
 )
 
+// 会话体积分级（面板提示用）。网关侧原本按请求体字节估：1.5MB ≈ 280k
+// tokens 算超载、600KB ≈ 110k 算偏大。国内自带模型是直连，没有请求体
+// 可量，只有会话文件里实测的 token 数——所以这里给出按 token 的同一口径，
+// 让两条链路说同一句话（2026-11-30：290k 的国内长会话一点提示都没有）。
+const (
+	ScaleHeavyTokens    = 110_000
+	ScaleOverloadTokens = 280_000
+)
+
+// ScaleForTokens 按实测 token 数给出会话体积分级：
+// "overload"/"heavy"/"normal"。token 数是量出来的，不是猜的。
+func ScaleForTokens(tokens int) string {
+	switch {
+	case tokens >= ScaleOverloadTokens:
+		return "overload"
+	case tokens >= ScaleHeavyTokens:
+		return "heavy"
+	default:
+		return "normal"
+	}
+}
+
 // 额度告警阈值（t3 fork 的用法，面板与胶囊共用）：剩余 <20% 转黄、
 // <10% 转红。胶囊以前是 <5% 才红，同一份额度在两边两种说法，
 // 2026-11-22 起统一成这里（行为变更：5–10% 的档位会提前变红）。

@@ -84,12 +84,20 @@ func embedStatsTextFrom(sum gatewayaudit.Summary, sessMetric *sessiontelemetry.S
 		gwRec = &sum.RecentRecords[0]
 	}
 
-	// 判定哪个更新：若本地会话记录晚于网关记录，说明当前在用国内自带模型直连
+	// 判定哪个更新：若本地会话记录晚于网关记录，说明当前在用国内自带模型直连。
+	// 但经网关的请求会被记两遍（网关一遍 + daemon 读会话文件一遍，后者
+	// Source=local、没有任何耗时字段），两遍只差几秒；只比时间会把网关
+	// 请求误判成"国内自带"，胶囊中段该显示的速率也就没了
+	// （2026-11-30 实测）。token 数完全相同且相隔 ≤5 秒 → 同一轮，别当直连。
 	useLocal := false
 	if sessMetric != nil && !sessMetric.Timestamp.IsZero() {
 		if gwRec == nil {
 			useLocal = true
-		} else if sessMetric.Timestamp.After(gwRec.Timestamp.Add(2 * time.Second)) {
+		} else if sessMetric.Timestamp.After(gwRec.Timestamp.Add(2*time.Second)) &&
+			!(gwRec.Source != "local" &&
+				absSeconds(sessMetric.Timestamp.Sub(gwRec.Timestamp)) <= 5 &&
+				sessMetric.PromptTokens == gwRec.PromptTokens &&
+				sessMetric.CompletionTokens == gwRec.CompletionTokens) {
 			useLocal = true
 		}
 	}
@@ -171,6 +179,13 @@ func embedStatsTextFrom(sum gatewayaudit.Summary, sessMetric *sessiontelemetry.S
 	// 今日用量都进面板——顶栏宽度装不下四段，装下了也来不及看
 	// （2026-11-20 用户反馈"胶囊显示的信息太多了"）。
 	parts := []string{compactTokens(promptTokens)}
+
+	// 超限时把"该做什么"直接写出来：只变色不解释，用户只会觉得
+	// "又炸了"。这是 2026-11-30 那天卡住的直接原因——上下文 350k+，
+	// 每轮重传 2MB，客户端自己判超时。
+	if promptTokens >= embedstats.ContextWarnTokens {
+		parts = append(parts, "建议开新对话")
+	}
 
 	// 常驻额度段：只在新鲜态末尾加一段。packageLookup 为 nil 或
 	// 没数据时不加，文案与原来一模一样。
@@ -354,4 +369,12 @@ func compactTokens(n int) string {
 	default:
 		return fmt.Sprintf("%d", n)
 	}
+}
+
+// absSeconds 返回时间差的绝对值（秒），用于判断两条记录是否同一轮。
+func absSeconds(d time.Duration) float64 {
+	if d < 0 {
+		d = -d
+	}
+	return d.Seconds()
 }
