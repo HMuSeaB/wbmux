@@ -426,8 +426,11 @@ type embedRecentStats struct {
 	TokPerSec    float64 `json:"tokPerSec"`
 	OK           bool    `json:"ok"`
 	AgeSec       int64   `json:"ageSec"`
-	Source       string  `json:"source,omitempty"`
-	Side         string  `json:"side,omitempty"`
+	// ContextScale 是这一轮的会话体积分级（normal/heavy/overload）。
+	// 网关记录里本来就存着，以前没往外吐，面板就没法提示"该开新对话了"。
+	ContextScale string `json:"contextScale,omitempty"`
+	Source       string `json:"source,omitempty"`
+	Side         string `json:"side,omitempty"`
 }
 
 // embedLastStats 是最近一次网关请求的摘要。
@@ -494,6 +497,7 @@ func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 			TotalTokens:  rec.TotalTokens,
 			OK:           rec.StatusCode >= 200 && rec.StatusCode < 300,
 			AgeSec:       int64(now.Sub(rec.Timestamp).Seconds()),
+			ContextScale: scaleOf(rec),
 			Source:       recordSource(rec),
 			Side:         rec.Side,
 		}
@@ -520,13 +524,13 @@ func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 	// lastAt 是融合出的 last 的时间戳，供兜底比较新旧。
 	var lastAt time.Time
 	if len(sum.RecentRecords) > 0 {
-		rec := sum.RecentRecords[0]
+		rec := selectLastRecord(sum.RecentRecords)
 		last := &embedLastStats{
 			Model:            rec.ModelRequested,
 			PromptTokens:     rec.PromptTokens,
 			CompletionTokens: rec.CompletionTokens,
 			TTFTMs:           rec.TTFTMs,
-			ContextScale:     rec.ContextScale,
+			ContextScale:     scaleOf(rec),
 			IsStream:         rec.IsStream,
 			AgeSec:           int64(time.Since(rec.Timestamp).Seconds()),
 			Source:           recordSource(rec),
@@ -544,13 +548,17 @@ func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 双源融合：检测本地活跃会话日志（捕获国内自带模型直连）
-	sessMetric := sessiontelemetry.GetLatestSessionUsage(s.probe())
+	sessMetric := s.latestSessionUsage()
 	if sessMetric != nil && !sessMetric.Timestamp.IsZero() {
-		useLocal := false
-		if len(sum.RecentRecords) == 0 {
-			useLocal = true
-		} else if sessMetric.Timestamp.After(sum.RecentRecords[0].Timestamp.Add(2 * time.Second)) {
-			useLocal = true
+		useLocal := true
+		if len(sum.RecentRecords) > 0 {
+			// 经网关的请求在账本里会有一条同 token 数的"本地影子记录"，
+			// 只比网关那条晚几秒。这里若只比时间，就会把刚走网关的请求
+			// 判成国内自带直连——2026-11-30 实测面板把国际后端请求
+			// 标成"local · cn"。同一轮一律以网关记录为准。
+			latest := selectLastRecord(sum.RecentRecords)
+			useLocal = sessMetric.Timestamp.After(sum.RecentRecords[0].Timestamp.Add(2*time.Second)) &&
+				!sameRound(sessMetric, latest)
 		}
 
 		if useLocal {
@@ -562,6 +570,7 @@ func (s *Server) handleEmbedStats(w http.ResponseWriter, r *http.Request) {
 				Model:            modelName,
 				PromptTokens:     sessMetric.PromptTokens,
 				CompletionTokens: sessMetric.CompletionTokens,
+				ContextScale:     embedstats.ScaleForTokens(sessMetric.PromptTokens),
 				AgeSec:           int64(time.Since(sessMetric.Timestamp).Seconds()),
 				Source:           "local",
 				Side:             sessMetric.Side,
@@ -647,6 +656,72 @@ func (s *Server) serveEmbedLast(candidate *embedLastStats, at time.Time) *embedL
 	served.AgeSec = int64(time.Since(servedAt).Seconds())
 	served.Freshness = string(embedstats.Classify(time.Since(servedAt)))
 	return served
+}
+
+// selectLastRecord 从最近的账本记录里挑"这一轮真正在用的那条"。
+//
+// 为什么要挑而不是直接取最新：经网关转发的请求会被记两遍——网关那遍
+// （isStream、带耗时与速率）和 daemon 巡检读会话文件的那遍（Source=local，
+// 没有任何耗时字段）。两条时间戳只差几秒，直接取最新的会把网关请求
+// 标成"本地直连 · 国内自带"，面板和胶囊因此指认错来源
+// （2026-11-30 实测：对话走国际后端的 deepseek-v4.1-flash-sg，
+// 面板却显示 local/cn）。
+//
+// 规则：最新那条若是本地记录、而 5 秒内有一条同 token 数的网关记录，
+// 就用网关那条——同一轮请求，留着信息量更大的记录。
+func selectLastRecord(recs []gatewayaudit.Record) gatewayaudit.Record {
+	const sameRoundWindow = 5 * time.Second
+	top := recs[0]
+	if top.Source != "local" {
+		return top
+	}
+	for _, r := range recs[1:] {
+		if top.Timestamp.Sub(r.Timestamp) > sameRoundWindow {
+			break
+		}
+		if r.Source != "local" && r.PromptTokens == top.PromptTokens &&
+			r.CompletionTokens == top.CompletionTokens {
+			return r
+		}
+	}
+	return top
+}
+
+// latestSessionUsage 取最近一次会话用量。零值走真实探测（读客户端会话
+// 文件），测试通过 latestSessionFn 注入。
+func (s *Server) latestSessionUsage() *sessiontelemetry.SessionMetric {
+	if s.latestSessionFn != nil {
+		return s.latestSessionFn()
+	}
+	return sessiontelemetry.GetLatestSessionUsage(s.probe())
+}
+
+// sameRound 判断会话文件里的这条用量与账本记录是不是同一轮请求：
+// token 数完全相同、时间相差 5 秒以内。经网关的请求会被记两遍
+// （网关一条 + daemon 读会话文件一条），不是真的走了直连。
+func sameRound(m *sessiontelemetry.SessionMetric, rec gatewayaudit.Record) bool {
+	if m == nil || rec.Source == "local" {
+		return false
+	}
+	diff := m.Timestamp.Sub(rec.Timestamp)
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > 5*time.Second {
+		return false
+	}
+	return m.PromptTokens == rec.PromptTokens && m.CompletionTokens == rec.CompletionTokens
+}
+
+// scaleOf 给一条记录定会话体积分级。网关记录本来就带字节估算的分级，
+// 直接用它；直连（国内自带模型）记录的 ContextScale 是空的——那份数据
+// 没有请求体尺寸，但有会话文件里实测的 token 数，按同一口径补上，
+// 两条链路才会说同一句话。
+func scaleOf(rec gatewayaudit.Record) string {
+	if rec.ContextScale != "" {
+		return rec.ContextScale
+	}
+	return embedstats.ScaleForTokens(rec.PromptTokens)
 }
 
 // recordSource 返回账本记录的来源：直连为 "local"，网关（包括落盘在先、

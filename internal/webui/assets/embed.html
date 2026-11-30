@@ -56,6 +56,7 @@
   /* 来源行：当前数字来自哪边（网关/直连·国内/国际），旧值时兼作"多久前"提示 */
   .src-line { font-size: 11px; color: var(--ink-2); margin: -4px 0 10px; min-height: 0; }
   .src-line .aged { color: var(--warn); }
+  .src-line .overload { color: var(--warn); font-weight: 600; }
   .head a {
     margin-left: auto; color: var(--ink-2); text-decoration: none; font-size: 11.5px;
     padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border);
@@ -555,6 +556,18 @@
     if (!last || !last.model) { line.style.display = "none"; line.textContent = ""; return; }
     line.style.display = "";
     line.textContent = "当前数字来自：" + sourceLabel(last.source, last.side) + " · " + last.model;
+    // 超载会话要当面说出来：上下文到 280k+ 时客户端每轮都要重传 2MB，
+    // 卡住、超时、被迫取消都从这里开始（2026-11-30 实测）。以前这个分级
+    // 只写进日志，界面上一个字都看不到。
+    if (last.contextScale === "overload") {
+      var tip = document.createElement("span");
+      tip.className = "overload";
+      tip.textContent = " · 超载会话，建议开新对话";
+      tip.title = "当前上下文约 " + compact(last.promptTokens || 0)
+        + " tokens，每轮都要整段重发，响应会越来越慢、也更容易被客户端判超时。"
+        + "换个新对话、把需要延续的内容写成 md 交接最稳。";
+      line.appendChild(tip);
+    }
   }
   function setStaleMark(aged) {
     var pill = document.getElementById("live");
