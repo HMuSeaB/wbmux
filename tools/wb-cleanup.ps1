@@ -23,6 +23,7 @@
 #   .\wb-cleanup.ps1 -Apply -Sessions -EmptySessionMB 1
 #   .\wb-cleanup.ps1 -List                    # 只按体积列出会话，不删任何东西
 #   .\wb-cleanup.ps1 -Apply -ExcludeBuildOutputs   # 让备份别再抄构建产物（治本）
+#   .\wb-cleanup.ps1 -Apply -PruneBuildArtifacts   # 删掉已经抄进去的构建产物副本
 #
 # 最后一类是治本：`excluded_backup_roots.json` 的默认清单里有 node_modules、
 # .git、各种 cache，但**没有** target/、obj/、*.pdb——SlateTerm 一次构建就
@@ -36,6 +37,7 @@ param(
     [int]$EmptySessionDays = 7,
     [switch]$IncludeClipboard,
     [switch]$ExcludeBuildOutputs,
+    [switch]$PruneBuildArtifacts,
     [string]$Root = (Join-Path $env:USERPROFILE '.workbuddy')
 )
 
@@ -182,6 +184,36 @@ if ($ExcludeBuildOutputs) {
         } catch { }
     }
     '{0} 构建产物排除规则（{1} 条）：{2} 个活跃会话' -f $verb, $patterns.Count, $touched
+}
+
+# ---------- 5. 删掉已经抄进备份的构建产物副本 ----------
+# 这些备份是"改文件前的原样"，而 .pdb/.obj 这类本来就能重新构建出来，
+# 留着没有任何恢复价值，却按体积算最贵（单个 35MB）。只认编译产物，
+# 不碰 .go/.md 等源文件。
+if ($PruneBuildArtifacts) {
+    $artifactExt = @('.pdb', '.ilk', '.exp', '.obj', '.lib', '.o', '.a', '.dylib')
+    $artifactPath = @('\target\', '\obj\', '\bin\Release\', '\bin\Debug\', '.dSYM\')
+    $res = @{ Files = 0; Bytes = 0 }
+    if (Test-Path -LiteralPath $sessionsRoot) {
+        foreach ($p in [IO.Directory]::EnumerateFiles((LongPath $sessionsRoot), '*', [IO.SearchOption]::AllDirectories)) {
+            if ($p -notlike '*\modify_backup\*') { continue }
+            $name = [IO.Path]::GetFileName($p).ToLowerInvariant()
+            $isArtifact = $false
+            foreach ($e in $artifactExt) { if ($name.EndsWith($e)) { $isArtifact = $true; break } }
+            if (-not $isArtifact) {
+                foreach ($seg in $artifactPath) { if ($p -like "*$seg*") { $isArtifact = $true; break } }
+            }
+            if (-not $isArtifact) { continue }
+            try {
+                $sz = ([IO.FileInfo]::new($p)).Length
+                if (-not $Apply) { $res.Files++; $res.Bytes += $sz; continue }
+                [IO.File]::Delete($p)
+                $res.Files++; $res.Bytes += $sz
+            } catch { }
+        }
+    }
+    $total += $res.Bytes
+    '{0} 备份里的构建产物副本：{1} 文件 {2:N0} MB' -f $verb, $res.Files, ($res.Bytes / 1MB)
 }
 
 ''
