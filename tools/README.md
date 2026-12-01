@@ -17,6 +17,7 @@ wbmux 自身是零第三方依赖的 Go 程序，这里的脚本不会参与构�
 | `go-tmp/` | `clean_gotmp.py` | 清理 `go build` 被中断后泄漏的临时目录 |
 | `recycle-noise/` | `main.go` | 查出是"谁"在往回收站塞垃圾，并清掉噪声 |
 | `./` | `wb-cleanup.ps1` | 清工作区备份/日志缓存与空会话，并让备份跳过构建产物 |
+| `./` | `wb-export-conversations.py` | 把历史对话导出成「每个工作区一个 md」，删会话前先留底 |
 
 ## 为什么每一类都值得留下
 
@@ -90,6 +91,23 @@ wbmux 自身是零第三方依赖的 Go 程序，这里的脚本不会参与构�
   `-ExcludeBuildOutputs` 改的是会话目录里的 `excluded_backup_roots.json`。
   默认清单有 `node_modules`、`.git`、各种 cache，却没有 `target/`、`obj/`、
   `*.pdb`——所以删旧的治不了新增的。脚本只对最近 30 天动过的会话追加规则。
+
+- **`wb-export-conversations.py`** —— 对话正文不在 sqlite 里（`workbuddy.db` 只有
+  标题、cwd、最后活动），而是按项目散在
+  `~/.workbuddy/projects/<项目>/<会话>.jsonl`。界面上只能一条条翻，想清空又
+  不敢删。这个脚本按工作区聚合成 md：
+
+  ```bash
+  python tools/wb-export-conversations.py                     # → ~/Documents/wb-sessions
+  python tools/wb-export-conversations.py --since 2026-11-24  # 只导最近的
+  ```
+
+  输出 `index.md` + 每个工作区一个 `<项目名>.md`。两件事值得记住：
+  - 注入的 `<system-reminder>` 块可能**夹在正文中间**，不能只处理"以它开头"
+    的情况，否则导出来的 md 全是 memory 提醒；
+  - 删 `workspace/sessions/<id>/` **不会**删掉对话正文（正文在 `projects/` 里），
+    但会让客户端列表出现指向空目录的条目——要么连 `workbuddy.db` 的
+    `deleted_at` 一起改，要么就只归档不删。
 
 ## 约定
 
