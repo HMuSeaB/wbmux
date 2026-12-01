@@ -16,6 +16,7 @@ wbmux 自身是零第三方依赖的 Go 程序，这里的脚本不会参与构�
 | `sqlite/` | `immutable_read.py` | 只读查客户端数据库，不碰 `-wal`/`-shm` |
 | `go-tmp/` | `clean_gotmp.py` | 清理 `go build` 被中断后泄漏的临时目录 |
 | `recycle-noise/` | `main.go` | 查出是"谁"在往回收站塞垃圾，并清掉噪声 |
+| `./` | `wb-cleanup.ps1` | 清工作区备份/日志缓存与空会话，并让备份跳过构建产物 |
 
 ## 为什么每一类都值得留下
 
@@ -65,6 +66,30 @@ wbmux 自身是零第三方依赖的 Go 程序，这里的脚本不会参与构�
   > 曾有一版 Python 脚本做同样的事，已删。原因有两个：模式表是抄的，
   > 两边很快漂了（面板能认出的它认不出）；清理上千个条目要 10 分钟以上，
   > 而 Go 版同样的量级只花 3 秒，差两百倍。
+
+- **`wb-cleanup.ps1`** —— 客户端把 agent 改过的**每个**文件都复制一份到
+  `~/.workbuddy/workspace/sessions/<id>/modify_backup/`，且不看文件类型：
+  构建产物、日志切片照抄。2026-12-01 实测 `~/.workbuddy` 6.4GB，其中单个
+  SlateTerm 会话的备份 2.1GB / 26871 个文件，全是大 `.pdb` 和 `.exe`。
+  同时"工作区"下拉里堆着几百个 0MB 空会话（点开就建一个）。
+
+  脚本做三件事，默认**只统计不删**：
+
+  ```powershell
+  .\tools\wb-cleanup.ps1                                    # 报告
+  .\tools\wb-cleanup.ps1 -Apply -Sessions                   # 删 14 天前备份/日志 + 7 天前空会话
+  .\tools\wb-cleanup.ps1 -Apply -ExcludeBuildOutputs        # 治本：备份跳过 target/**、*.pdb
+  .\tools\wb-cleanup.ps1 -List                              # 按体积列会话
+  ```
+
+  为什么用 .NET 而不是 `Remove-Item`：这台机器上 `Remove-Item` 约 30ms/文件
+  （Defender 实时扫描每次删除），一万个文件五分钟起步，看着像卡死；
+  `[IO.File]::Delete` + `EnumerateFiles`（路径加 `\\?\` 前缀）快 3–4 倍，
+  2.8 万文件全量扫描 7 秒。
+
+  `-ExcludeBuildOutputs` 改的是会话目录里的 `excluded_backup_roots.json`。
+  默认清单有 `node_modules`、`.git`、各种 cache，却没有 `target/`、`obj/`、
+  `*.pdb`——所以删旧的治不了新增的。脚本只对最近 30 天动过的会话追加规则。
 
 ## 约定
 
