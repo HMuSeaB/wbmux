@@ -64,6 +64,12 @@
       text: "共 " + storageBytes(rep.totalBytes || 0) + "，按当前判据可回收 " + storageBytes(total) +
         "；会话目录 " + (rep.sessionsTotal || 0) + " 个，其中空壳 " + (rep.sessionsEmpty || 0) + " 个。"
     }));
+    box.appendChild(el("p", {
+      class: "hint",
+      text: rep.exclusionsEnabled
+        ? "排除规则守护中：客户端每次会话启动都会重写清单，缺的规则会在 90 秒内自动补回。"
+        : "排除规则未启用：客户端重启后会用它自己的默认清单，构建产物与对话正文仍会被备份。"
+    }));
   }
 
   function loadStorage() {

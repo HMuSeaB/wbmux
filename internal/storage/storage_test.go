@@ -310,3 +310,54 @@ func TestExcludePatternsCoverClientOwnData(t *testing.T) {
 		}
 	}
 }
+
+// TestEnsureExclusionsRestoresAfterClientRewrite 钉住"被覆写后能补回来"：
+//
+// 客户端每次会话启动都用内置默认值重写 excluded_backup_roots.json，
+// 我们追加的规则整份消失（2026-12-02 实测重启后 projects/workspace 就没了）。
+// 守护进程靠 EnsureExclusions 补；但用户点过「撤销」时必须真的不补，
+// 否则撤销按钮形同虚设。
+func TestEnsureExclusionsRestoresAfterClientRewrite(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "workspace", "sessions", "sid-1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, excludeFile)
+	// 客户端写的默认清单：只有它自己的规则
+	clientDefault := `{"excludedBackupRoots":["C://Users//x//.cache","**/node_modules/**"]}`
+	if err := os.WriteFile(path, []byte(clientDefault), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 未启用：不补
+	if n := EnsureExclusions(root, 30); n != 0 {
+		t.Errorf("未启用时不应改动，实际补了 %d 个会话", n)
+	}
+	if raw, _ := os.ReadFile(path); string(raw) != clientDefault {
+		t.Error("未启用却改了清单")
+	}
+
+	// 启用后：补齐
+	if err := SetExclusionsEnabled(root, true); err != nil {
+		t.Fatal(err)
+	}
+	if missing := MissingExclusions(root, 30); missing != 1 {
+		t.Errorf("启用后应报告 1 个会话缺规则，得到 %d", missing)
+	}
+	if n := EnsureExclusions(root, 30); n != 1 {
+		t.Errorf("应补 1 个会话，得到 %d", n)
+	}
+	if missing := MissingExclusions(root, 30); missing != 0 {
+		t.Errorf("补完后不应再缺，得到 %d", missing)
+	}
+
+	// 撤销后：又不补
+	if err := SetExclusionsEnabled(root, false); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(path, []byte(clientDefault), 0o600)
+	if n := EnsureExclusions(root, 30); n != 0 {
+		t.Errorf("撤销后不应再补，实际 %d", n)
+	}
+}

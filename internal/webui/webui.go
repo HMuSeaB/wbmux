@@ -421,6 +421,9 @@ func (s *Server) Start() error {
 	go s.watchIdle()
 	go s.startTelemetryGuardian()
 	go s.startGrowthGuardian()
+	// 排除规则守护：客户端每次会话启动都会用内置默认值重写
+	// excluded_backup_roots.json，我们追加的规则会被抹掉，靠低频巡检补回来。
+	go s.startExclusionGuard()
 	s.resumeAutoClean()
 	s.applyAutoUpdatePolicy()
 	return nil

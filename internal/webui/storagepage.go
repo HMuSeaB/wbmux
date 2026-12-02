@@ -160,8 +160,13 @@ func (s *Server) handleStorageExclude(w http.ResponseWriter, r *http.Request) {
 	var res storage.Exclusion
 	switch orDefault(req.Action, "add") {
 	case "add":
+		// 先记"要保持"，再补齐：顺序反过来的话，客户端恰好在两步之间重写
+		// 清单，补齐就白做了，而标记已经写上，看起来像成功。
+		_ = storage.SetExclusionsEnabled(s.storageRoot(), true)
 		res = storage.AddBuildExcludes(s.storageRoot(), req.ActiveDays)
 	case "remove":
+		// 先关守护再撤规则：否则 90 秒后守护进程会把刚撤掉的补回来。
+		_ = storage.SetExclusionsEnabled(s.storageRoot(), false)
 		res = storage.RemoveBuildExcludes(s.storageRoot(), req.ActiveDays)
 	default:
 		writeErr(w, http.StatusBadRequest, "未知的 action："+req.Action)

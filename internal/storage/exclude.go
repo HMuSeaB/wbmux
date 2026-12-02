@@ -204,3 +204,78 @@ func RemoveBuildExcludes(root string, activeDays int) Exclusion {
 	}
 	return res
 }
+
+// markerFile 记录"用户是否要求保持排除规则"。
+//
+// 为什么需要它：客户端每次会话启动都会用内置默认值**重写**
+// excluded_backup_roots.json（默认值来自 bundle 里的
+// getExcludedBackupRootsForInjection），我们追加的规则会被整份抹掉——
+// 2026-12-02 实测：重启客户端后，最新那份清单里 projects/workspace 全没了。
+// 所以要有守护进程定期补，而"补不补"必须记住用户的选择，否则面板上的
+// 「撤销」会在 90 秒后被守护进程顶回来。
+const markerFile = "wbmux-exclusions.json"
+
+func markerPath(root string) string { return filepath.Join(root, markerFile) }
+
+// ExclusionsEnabled 读取"是否保持排除规则"。文件不存在视为未启用。
+func ExclusionsEnabled(root string) bool {
+	raw, err := os.ReadFile(markerPath(root))
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Enabled bool `json:"enabled"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	return doc.Enabled
+}
+
+// SetExclusionsEnabled 记住用户的选择。
+func SetExclusionsEnabled(root string, on bool) error {
+	buf, err := json.Marshal(map[string]any{"enabled": on, "updatedAt": time.Now().UnixMilli()})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(markerPath(root), buf, 0o600)
+}
+
+// EnsureExclusions 在客户端把规则抹掉之后补回来。返回本次被补的会话数。
+//
+// 只补"缺的"，不动已有内容；文件不存在（会话没启用过备份）则跳过。
+// 未启用（用户点过撤销，或从没点过补齐）时什么都不做。
+func EnsureExclusions(root string, activeDays int) int {
+	if !ExclusionsEnabled(root) {
+		return 0
+	}
+	return AddBuildExcludes(root, activeDays).Sessions
+}
+
+// MissingExclusions 返回"缺我们规则的活跃会话数"。守护进程用它做廉价判断：
+// 先数一遍，为 0 就直接跳过写盘，避免每 90 秒无谓地改文件（改文件会更新
+// mtime，客户端看到 mtime 变化可能又触发它自己的写回）。
+func MissingExclusions(root string, activeDays int) int {
+	if activeDays <= 0 {
+		activeDays = 30
+	}
+	want := ExcludePatterns(root)
+	var missing int
+	for _, dir := range activeSessionDirs(root, activeDays) {
+		_, roots, err := readExcludeRoots(filepath.Join(dir, excludeFile))
+		if err != nil {
+			continue
+		}
+		have := map[string]bool{}
+		for _, r := range roots {
+			have[r] = true
+		}
+		for _, p := range want {
+			if !have[p] {
+				missing++
+				break
+			}
+		}
+	}
+	return missing
+}
