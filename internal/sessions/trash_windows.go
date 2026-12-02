@@ -104,3 +104,7 @@ func moveToTrash(path string) error {
 	}
 	return fmt.Errorf("SHFileOperation 失败，错误码 %#x（文件仍在原处）", ret)
 }
+
+// MoveToTrash 是 moveToTrash 的导出包装：internal/storage 要复用同一套
+// SHFileOperationW 实现，而不是自己再写一份（两份实现必然漂）。
+func MoveToTrash(path string) error { return moveToTrash(path) }

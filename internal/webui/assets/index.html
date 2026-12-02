@@ -41,6 +41,7 @@
         <div class="nav-item" data-page="migrate"><svg class="ico" aria-hidden="true"><use href="#i-box"/></svg>跨端历史搬运</div>
         <div class="nav-item" data-page="sessions"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>会话中心</div>
         <div class="nav-item" data-page="workspace"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>工作区</div>
+        <div class="nav-item" data-page="storage"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>存储清理</div>
       </div>
 
       <div class="nav-group collapsible" data-group="toolbox" data-default-collapsed="1">
@@ -1071,6 +1072,46 @@
         <span class="desc" id="recycle-auto-state"></span>
       </span>
     </label>
+  </section>
+</div>
+
+<div data-page="storage" hidden>
+  <section>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-trash"/></svg>存储清理</h2>
+    <p class="sub">
+      清理的是<strong>客户端自己的缓存</strong>：改文件前的备份、日志、调试追踪、剪贴板截图，
+      以及点开又关掉留下的空壳会话。全部<strong>移进回收站</strong>，后悔可以还原。
+      <br>
+      <span class="desc">不碰 binaries（删了要重下）、plugins（已装插件）、blobs（历史对话里的图片）。
+      盘点要遍历几万个文件，所以只在打开这一页时算一次。</span>
+    </p>
+    <div class="row" style="margin-top:14px">
+      <button id="btn-storage-scan">重新盘点</button>
+      <label class="check" style="margin:0">
+        <input type="checkbox" id="chk-storage-artifacts">
+        <span>把构建产物副本也算可回收
+          <span class="desc">.pdb/.obj 这类能重新构建，留着没有恢复价值</span>
+        </span>
+      </label>
+      <span class="hint" id="storage-note" style="margin:0"></span>
+    </div>
+    <div id="storage-body" style="margin-top:14px"></div>
+  </section>
+  <section>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-layers"/></svg>别再备份构建产物</h2>
+    <p class="sub">
+      备份是"改文件前的副本"，但客户端不看文件类型，构建产物也照抄——
+      一次构建几十个 35MB 的 pdb 就进了备份。默认排除清单里有 <code>node_modules</code>、
+      <code>.git</code>、各种语言缓存，唯独没有 <code>target/</code>、<code>*.pdb</code>。
+      <br>
+      <span class="desc">这里只<strong>追加</strong>规则，不动客户端原有的判断；改的是最近 30 天活跃的会话。
+      后悔了点「撤销」，只删我们加过的那几条。</span>
+    </p>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="btn-storage-exclude-add">补齐排除规则</button>
+      <button id="btn-storage-exclude-remove">撤销</button>
+      <span class="hint" id="storage-exclude-note" style="margin:0"></span>
+    </div>
   </section>
 </div>
 

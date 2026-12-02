@@ -177,6 +177,9 @@ type Server struct {
 	// latestSessionFn 覆盖"最近一次会话用量"（面板双源融合用）。
 	// 没有它，面板的网关/直连判定只能拿真实会话文件撞，测不了。
 	latestSessionFn func() *sessiontelemetry.SessionMetric
+	// dataDirFn 覆盖"客户端数据目录"。零值按 probe 解析（国内档位）。
+	// 存储清理的测试必须指到临时目录，否则会去扫真实的 ~/.workbuddy。
+	dataDirFn func() string
 
 	// 网关模式（POST /v1/messages）的三个测试接缝：零值走环境变量
 	// WBMUX_GATEWAY_UPSTREAM / WBMUX_GATEWAY_API_KEY / WBMUX_GATEWAY_BEARER。
@@ -360,6 +363,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/sessions/clean", s.guard(s.handleSessionsClean))
 	mux.HandleFunc("/api/sessions/clean/rows", s.guard(s.handleSessionsCleanRows))
 	mux.HandleFunc("/api/sessions/export", s.guard(s.handleSessionsExport))
+	// 存储清理：盘点与"缓存类"回收，与 /api/sessions/* 分开——
+	// 那边动的是对话本身（不可逆），这边只动备份/日志（进回收站）。
+	mux.HandleFunc("/api/storage/audit", s.guard(s.handleStorageAudit))
+	mux.HandleFunc("/api/storage/prune", s.guard(s.handleStoragePrune))
+	mux.HandleFunc("/api/storage/exclude", s.guard(s.handleStorageExclude))
 	// 整页路由：不走 guard（失败要回 HTML 而不是 JSON），自己校验令牌。
 	mux.HandleFunc("/session", s.handleSessionView)
 	mux.HandleFunc("/api/recycle/scan", s.guard(s.handleRecycleScan))
