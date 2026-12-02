@@ -19,3 +19,14 @@ func moveToTrash(path string) error {
 
 // MoveToTrash 见 trash_windows.go：非 Windows 平台直接删，没有回收站可用。
 func MoveToTrash(path string) error { return moveToTrash(path) }
+
+// MoveToTrashMany 在非 Windows 上没有回收站，逐个删除。
+func MoveToTrashMany(paths []string) error {
+	var firstErr error
+	for _, p := range paths {
+		if err := moveToTrash(p); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}

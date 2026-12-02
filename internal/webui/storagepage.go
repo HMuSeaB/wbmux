@@ -117,7 +117,9 @@ func (s *Server) handleStoragePrune(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res := storage.Execute(plan, sessions.MoveToTrash)
+	// 用批处理：备份动辄上万个小文件，逐条移回收站在本机要十几分钟。
+	// 批内失败会自动退化为逐条重试，所以 failed 仍然是单条可信的。
+	res := storage.ExecuteBatched(plan, sessions.MoveToTrashMany, sessions.MoveToTrash, 200)
 	writeJSON(w, map[string]any{
 		"executed": true,
 		"plan":     plan,
