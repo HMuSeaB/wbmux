@@ -280,6 +280,8 @@
     }
     if (page === "workspace") loadWorkspace();
     if (page === "recycle") loadRecycle();
+    // 存储盘点要遍历几万个文件（1–2 秒），只在切进来时算一次，不进轮询。
+    if (page === "storage") loadStorage();
     if (page === "providers") loadProviders(true);
     if (page === "compact") loadCompact();
     if (page === "gateway") loadGatewayAudit(true);

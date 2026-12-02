@@ -16,3 +16,6 @@ import "fmt"
 func moveToTrash(path string) error {
 	return fmt.Errorf("这个平台没有接回收站，未删除任何文件：%s", path)
 }
+
+// MoveToTrash 见 trash_windows.go：非 Windows 平台直接删，没有回收站可用。
+func MoveToTrash(path string) error { return moveToTrash(path) }

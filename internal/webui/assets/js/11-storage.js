@@ -1,0 +1,138 @@
+// 存储清理页的前端逻辑。
+//
+// 与 Sessions 页的分工：那边删"对话本身"（不可逆，走 /api/sessions/clean），
+// 这里清"客户端缓存"（进回收站，走 /api/storage/*）。两套判据、两套护栏，
+// 界面上也分开放，免得用户以为"清理缓存"会顺手删掉对话。
+//
+// 盘点一次要遍历几万个文件（实测 1–2 秒），所以只在切进这一页时算一次，
+// 不进轮询；清理完成后用返回值更新数字，不重扫。
+
+  var storageLast = null;
+
+  function storageBytes(n) {
+    if (!n) return "0 B";
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+    if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+    return n + " B";
+  }
+
+  function storageOptsQuery() {
+    var chk = document.getElementById("chk-storage-artifacts");
+    return "?days=14&emptyDays=7" + (chk && chk.checked ? "&artifacts=1" : "");
+  }
+
+  function renderStorage(rep) {
+    var box = document.getElementById("storage-body");
+    clear(box);
+    storageLast = rep;
+
+    var table = el("table", { class: "table" });
+    var head = el("tr");
+    ["类别", "占用", "文件数", "可回收", ""].forEach(function (t) {
+      head.appendChild(el("th", { text: t }));
+    });
+    table.appendChild(head);
+
+    (rep.categories || []).forEach(function (c) {
+      var tr = el("tr");
+      tr.appendChild(el("td", { text: c.label }));
+      tr.appendChild(el("td", { text: storageBytes(c.bytes) }));
+      tr.appendChild(el("td", { text: String(c.files || 0) }));
+      var canFree = c.reclaimableBytes > 0;
+      tr.appendChild(el("td", {
+        text: canFree ? storageBytes(c.reclaimableBytes) : "—",
+        style: canFree ? "" : "opacity:.45"
+      }));
+      var act = el("td");
+      // 没有可回收项时不放按钮：点了什么都不会发生，比给出一个假按钮更糟。
+      if (canFree) {
+        var btn = el("button", { text: "清理", class: "" });
+        btn.addEventListener("click", function () { pruneStorage(c); });
+        act.appendChild(btn);
+      }
+      tr.appendChild(act);
+      table.appendChild(tr);
+    });
+    box.appendChild(table);
+
+    var total = 0;
+    (rep.categories || []).forEach(function (c) { total += c.reclaimableBytes || 0; });
+    box.appendChild(el("p", {
+      class: "hint",
+      style: "margin-top:10px",
+      text: "共 " + storageBytes(rep.totalBytes || 0) + "，按当前判据可回收 " + storageBytes(total) +
+        "；会话目录 " + (rep.sessionsTotal || 0) + " 个，其中空壳 " + (rep.sessionsEmpty || 0) + " 个。"
+    }));
+  }
+
+  function loadStorage() {
+    var note = document.getElementById("storage-note");
+    if (note) note.textContent = "正在盘点…";
+    api("/api/storage/audit" + storageOptsQuery())
+      .then(function (rep) {
+        if (note) note.textContent = "";
+        renderStorage(rep);
+      })
+      .catch(function (e) {
+        if (note) note.textContent = "盘点失败：" + e.message;
+      });
+  }
+
+  // pruneStorage 对单个类别执行清理。确认框里写清"多少、去哪"，
+  // 因为用户真正要判断的是"这些文件是不是我还能找回来的"。
+  function pruneStorage(cat) {
+    if (!confirm("清理「" + cat.label + "」：\n\n" +
+      "将回收 " + storageBytes(cat.reclaimableBytes) + "（" + cat.reclaimableFiles + " 个文件）\n" +
+      "全部移入回收站，可以还原。\n\n继续？")) return;
+    api("/api/storage/prune", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dryRun: false,
+        confirm: true,
+        kinds: [cat.key],
+        days: 14,
+        emptyDays: 7,
+        buildArtifacts: !!(document.getElementById("chk-storage-artifacts") || {}).checked
+      })
+    })
+      .then(function (out) {
+        var r = out.result || {};
+        var msg = "已回收 " + storageBytes(r.trashedBytes || 0);
+        if (r.failed) msg += "，" + r.failed + " 个失败（可能被占用）";
+        toast(msg, r.failed ? "bad" : "ok");
+        loadStorage();
+      })
+      .catch(function (e) { toast("清理失败：" + e.message, "bad"); });
+  }
+
+  function storageExclude(action, label) {
+    var note = document.getElementById("storage-exclude-note");
+    if (!confirm(label + "？\n\n这会改客户端会话目录里的 excluded_backup_roots.json，" +
+      "只影响最近 30 天活跃的会话；原有规则不动。")) return;
+    api("/api/storage/exclude", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: action, confirm: true, activeDays: 30 })
+    })
+      .then(function (out) {
+        var r = out.result || {};
+        var msg = action === "add"
+          ? "已给 " + (r.sessions || 0) + " 个会话补了 " + (r.added || 0) + " 条规则"
+          : "已从 " + (r.sessions || 0) + " 个会话移除 " + (r.removed || 0) + " 条规则";
+        if (r.errors && r.errors.length) msg += "，" + r.errors.length + " 个会话失败";
+        if (note) note.textContent = msg;
+        toast(msg, r.errors && r.errors.length ? "bad" : "ok");
+      })
+      .catch(function (e) { toast("改排除规则失败：" + e.message, "bad"); });
+  }
+
+  document.getElementById("btn-storage-scan").addEventListener("click", loadStorage);
+  document.getElementById("chk-storage-artifacts").addEventListener("change", loadStorage);
+  document.getElementById("btn-storage-exclude-add").addEventListener("click", function () {
+    storageExclude("add", "补齐构建产物排除规则");
+  });
+  document.getElementById("btn-storage-exclude-remove").addEventListener("click", function () {
+    storageExclude("remove", "撤销我们加过的排除规则");
+  });

@@ -1,0 +1,176 @@
+// 存储清理的界面接口。
+//
+// # 三个入口，分工固定
+//
+//	GET  /api/storage/audit    只读盘点：每类占多少、按当前判据可回收多少
+//	POST /api/storage/prune    清理：先算计划，confirm 后才动文件（进回收站）
+//	POST /api/storage/exclude  备份排除规则：追加 / 撤销构建产物规则
+//
+// # 为什么 prune 也要两道确认
+//
+// 与 /api/sessions/clean 同一套约定：dryRun=false **且** confirm=true 才执行。
+// 清理的虽是"缓存"，但备份是改前副本、日志是排障证据，一个布尔值太容易被
+// 顺手传上来。body 里两个字段都写着，调用方就得明确表达"我要删"。
+//
+// # 为什么删除走回收站
+//
+// 复用 internal/sessions 的 SHFileOperationW 实现（sessions.MoveToTrash），
+// 不自己写第二份 syscall：两份实现必然会漂。
+package webui
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/HMuSeaB/wbmux/internal/sessions"
+	"github.com/HMuSeaB/wbmux/internal/storage"
+	"github.com/HMuSeaB/wbmux/internal/variant"
+)
+
+// storageRoot 返回客户端数据目录。用 probe 解析而不是写死 ~/.workbuddy，
+// 因为两套档位（国内/国际）目录不同，macOS 也不是这个路径。
+func (s *Server) storageRoot() string {
+	if s.dataDirFn != nil {
+		return s.dataDirFn()
+	}
+	return s.probe().DataDir(variant.CN)
+}
+
+// storageOptions 从查询参数解析判据，缺省值交给 storage.Options.Fill。
+func storageOptions(days, emptyDays int, artifacts bool) storage.Options {
+	return storage.Options{
+		Days:             days,
+		EmptySessionDays: emptyDays,
+		BuildArtifacts:   artifacts,
+	}.Fill()
+}
+
+// handleStorageAudit 只读盘点。扫描 2.8 万文件约 1–2 秒，
+// 所以界面必须"打开页面才扫"，不能挂进 5 秒轮询。
+func (s *Server) handleStorageAudit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
+		return
+	}
+	q := r.URL.Query()
+	opts := storageOptions(intParam(q.Get("days"), 14), intParam(q.Get("emptyDays"), 7), q.Get("artifacts") == "1")
+
+	rep, err := storage.Scan(s.storageRoot(), opts)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "盘点失败："+err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+// pruneRequest 是清理请求体。
+type pruneRequest struct {
+	DryRun         bool     `json:"dryRun"`
+	Confirm        bool     `json:"confirm"`
+	Kinds          []string `json:"kinds"`
+	Days           int      `json:"days"`
+	EmptyDays      int      `json:"emptyDays"`
+	BuildArtifacts bool     `json:"buildArtifacts"`
+}
+
+// handleStoragePrune 预演或执行清理。GET 等价于全类别预演，方便直接打开看。
+func (s *Server) handleStoragePrune(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET 或 POST")
+		return
+	}
+
+	req := pruneRequest{}
+	if r.Method == http.MethodPost {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON："+err.Error())
+			return
+		}
+	} else {
+		q := r.URL.Query()
+		req.Days = intParam(q.Get("days"), 14)
+		req.EmptyDays = intParam(q.Get("emptyDays"), 7)
+		req.BuildArtifacts = q.Get("artifacts") == "1"
+		for _, k := range q["kind"] {
+			req.Kinds = append(req.Kinds, k)
+		}
+	}
+
+	kinds := make([]storage.Kind, 0, len(req.Kinds))
+	for _, k := range req.Kinds {
+		kinds = append(kinds, storage.Kind(k))
+	}
+	opts := storageOptions(req.Days, req.EmptyDays, req.BuildArtifacts)
+
+	plan, err := storage.PlanPrune(s.storageRoot(), kinds, opts)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// 预演：只回计划。前端拿它渲染"将清理 N 个文件 / M MB"。
+	if req.DryRun || !req.Confirm {
+		writeJSON(w, map[string]any{
+			"executed": false,
+			"plan":     plan,
+		})
+		return
+	}
+
+	res := storage.Execute(plan, sessions.MoveToTrash)
+	writeJSON(w, map[string]any{
+		"executed": true,
+		"plan":     plan,
+		"result":   res,
+	})
+}
+
+// excludeRequest 是排除规则的变更请求。Action 只有 add / remove 两值。
+type excludeRequest struct {
+	Action string `json:"action"` // "add"（默认）或 "remove"
+	// Confirm 与 prune 不同：这里不改文件内容，改的是"以后要不要备份"，
+	// 所以只要求一个 confirm，够表达"我知道在改客户端配置"。
+	Confirm    bool `json:"confirm"`
+	ActiveDays int  `json:"activeDays"`
+}
+
+// handleStorageExclude 追加或撤销构建产物排除规则。
+func (s *Server) handleStorageExclude(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
+		return
+	}
+	var req excludeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON："+err.Error())
+		return
+	}
+	if !req.Confirm {
+		// 没确认就把将要动的规则与影响面回过去，前端据此弹确认框。
+		writeJSON(w, map[string]any{
+			"executed": false,
+			"patterns": storage.BuildExcludes,
+			"action":   orDefault(req.Action, "add"),
+		})
+		return
+	}
+
+	var res storage.Exclusion
+	switch orDefault(req.Action, "add") {
+	case "add":
+		res = storage.AddBuildExcludes(s.storageRoot(), req.ActiveDays)
+	case "remove":
+		res = storage.RemoveBuildExcludes(s.storageRoot(), req.ActiveDays)
+	default:
+		writeErr(w, http.StatusBadRequest, "未知的 action："+req.Action)
+		return
+	}
+	writeJSON(w, map[string]any{"executed": true, "result": res})
+}
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
