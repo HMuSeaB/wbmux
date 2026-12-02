@@ -163,6 +163,12 @@ if ($ExcludeBuildOutputs) {
         '**/*.pdb', '**/*.ilk', '**/*.exp', '**/*.lib',
         '**/*.dSYM/**', '**/*.o', '**/*.a'
     )
+    # 客户端自己的数据目录也要排除：默认清单里有 debug/statsig/plugins/binaries，
+    # 却漏了 projects（对话正文）与 workspace（备份自己），等于在备份自己的备份。
+    foreach ($sub in 'projects', 'workspace', 'logs', 'traces', 'blobs',
+                     'file-history', 'changes-detail', 'file-tree-manifests') {
+        $patterns += Join-Path $Root $sub
+    }
     $touched = 0
     foreach ($d in [IO.Directory]::EnumerateDirectories((LongPath $sessionsRoot))) {
         try {

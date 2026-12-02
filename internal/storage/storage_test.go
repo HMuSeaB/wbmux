@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -166,8 +167,8 @@ func TestAddBuildExcludesKeepsUnknownFields(t *testing.T) {
 	}
 
 	res := AddBuildExcludes(root, 30)
-	if res.Added != len(BuildExcludes) {
-		t.Errorf("应补齐 %d 条，实际 %d", len(BuildExcludes), res.Added)
+	if want := len(ExcludePatterns(root)); res.Added != want {
+		t.Errorf("应补齐 %d 条，实际 %d", want, res.Added)
 	}
 
 	doc, roots, err := readExcludeRoots(path)
@@ -197,11 +198,115 @@ func TestAddBuildExcludesKeepsUnknownFields(t *testing.T) {
 
 	// 撤销只删我们加的，原有两条要留着
 	rm := RemoveBuildExcludes(root, 30)
-	if rm.Removed != len(BuildExcludes) {
-		t.Errorf("应撤销 %d 条，实际 %d", len(BuildExcludes), rm.Removed)
+	if want := len(ExcludePatterns(root)); rm.Removed != want {
+		t.Errorf("应撤销 %d 条，实际 %d", want, rm.Removed)
 	}
 	_, roots, _ = readExcludeRoots(path)
 	if len(roots) != 2 {
 		t.Errorf("撤销后应只剩原有 2 条，得到 %d 条：%v", len(roots), roots)
+	}
+}
+
+// TestPlanPruneCoalescesFullBackupDirs 钉住"整目录回收"这条优化：
+//
+// 逐文件移回收站在本机 30–50ms/个，一万七千个要十几分钟，用户会以为卡死。
+// 所以当某个会话的 modify_backup 目录**全部**命中时，应当合并成一条目录项。
+// 但只要有文件没到期，就必须退回逐文件——不能把没到期的备份一起带走。
+func TestPlanPruneCoalescesFullBackupDirs(t *testing.T) {
+	root := t.TempDir()
+	old := 30 * 24 * time.Hour
+	fresh := time.Hour
+
+	// 会话 A：三条全老 → 应合并成一条目录项
+	a := filepath.Join(root, "workspace", "sessions", "aaaa", "modify_backup")
+	mkFile(t, filepath.Join(a, "x.go"), 100, old)
+	mkFile(t, filepath.Join(a, "y.go"), 100, old)
+
+	// 会话 B：一老一新 → 只能逐文件，且只挑老的那条
+	b := filepath.Join(root, "workspace", "sessions", "bbbb", "modify_backup")
+	mkFile(t, filepath.Join(b, "old.go"), 100, old)
+	mkFile(t, filepath.Join(b, "new.go"), 100, fresh)
+
+	plan, err := PlanPrune(root, []Kind{KindBackups}, Options{Days: 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dirItems, fileItems int
+	for _, it := range plan.Items {
+		if it.Dir {
+			dirItems++
+			if filepath.Base(it.Path) != "modify_backup" {
+				t.Errorf("目录项应指向 modify_backup，得到 %s", it.Path)
+			}
+		} else {
+			fileItems++
+			if filepath.Base(it.Path) != "old.go" {
+				t.Errorf("部分命中时只应挑老文件，得到 %s", it.Path)
+			}
+		}
+	}
+	if dirItems != 1 || fileItems != 1 {
+		t.Errorf("期望 1 个目录项 + 1 个文件项，得到 %d + %d", dirItems, fileItems)
+	}
+	if plan.Files != 3 {
+		t.Errorf("计划里应计 3 个文件（2 + 1），得到 %d", plan.Files)
+	}
+}
+
+// TestExecuteBatchedFallsBackToSingle 钉住批处理的失败语义：
+// 批调用失败时必须逐条重试，否则 failed 只是"有一批出事了"，用户不知道是谁。
+func TestExecuteBatchedFallsBackToSingle(t *testing.T) {
+	plan := Plan{Items: []Item{
+		{Path: `C:/a/1.log`, Kind: KindLogs, Bytes: 10, Files: 1},
+		{Path: `C:/a/2.log`, Kind: KindLogs, Bytes: 10, Files: 1},
+		{Path: `C:/a/dir`, Kind: KindEmptySessions, Bytes: 10, Files: 1, Dir: true},
+	}}
+
+	var batched int
+	res := ExecuteBatched(plan,
+		func(paths []string) error { batched += len(paths); return os.ErrDeadlineExceeded },
+		func(p string) error {
+			if filepath.Base(p) == "2.log" {
+				return os.ErrPermission
+			}
+			return nil
+		}, 200)
+
+	if batched != 2 {
+		t.Errorf("两个文件应尝试一次批调用，实际累计 %d", batched)
+	}
+	if res.Trashed != 2 || res.Failed != 1 {
+		t.Errorf("结果 = 成功 %d / 失败 %d，期望 2/1", res.Trashed, res.Failed)
+	}
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "2.log") {
+		t.Errorf("失败应定位到具体文件，得到 %v", res.Errors)
+	}
+}
+
+// TestExcludePatternsCoverClientOwnData 钉住"别备份自己的备份"这条：
+//
+// 客户端默认就排除了 debug/statsig/plugins/binaries，却漏了 projects 与
+// workspace——于是它在备份自己的对话正文，也在备份自己的备份目录。
+// 2026-12-02 实测：单会话 2.1GB 备份里，.jsonl 副本占 378MB。
+func TestExcludePatternsCoverClientOwnData(t *testing.T) {
+	root := `C:/Users/x/.workbuddy`
+	pats := ExcludePatterns(root)
+	need := map[string]bool{
+		filepath.Join(root, "projects"):  false,
+		filepath.Join(root, "workspace"): false,
+		filepath.Join(root, "logs"):      false,
+		filepath.Join(root, "traces"):    false,
+		"**/*.pdb":                       false,
+		"**/target/**":                   false,
+	}
+	for _, p := range pats {
+		if _, ok := need[p]; ok {
+			need[p] = true
+		}
+	}
+	for p, found := range need {
+		if !found {
+			t.Errorf("排除规则里缺少 %q", p)
+		}
 	}
 }
