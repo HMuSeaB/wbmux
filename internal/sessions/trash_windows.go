@@ -108,3 +108,49 @@ func moveToTrash(path string) error {
 // MoveToTrash 是 moveToTrash 的导出包装：internal/storage 要复用同一套
 // SHFileOperationW 实现，而不是自己再写一份（两份实现必然漂）。
 func MoveToTrash(path string) error { return moveToTrash(path) }
+
+// MoveToTrashMany 一次 SHFileOperation 回收多个路径。
+//
+// 为什么需要：清理备份动辄上万个文件，逐个调用在本机约 30–50ms/次，
+// 一万七千个要十几分钟，用户会以为程序卡死。PFrom 本来就支持
+// "双 null 结尾的路径列表"，一次调用就能处理一批。
+//
+// 批内任一失败无法定位到具体路径，所以调用方要能接受"整批失败后逐条重试"
+// 的策略（见 storage.ExecuteBatched）。这里返回的错误只说明有路径没走掉。
+func MoveToTrashMany(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	// 拼多字符串：p1\0p2\0 ... \0。UTF16FromString 已含单个结尾 null，
+	// 最后再补一个，凑成双 null 结尾。
+	var from []uint16
+	for _, p := range paths {
+		u, err := syscall.UTF16FromString(p)
+		if err != nil {
+			return fmt.Errorf("路径无法转成 UTF-16: %w", err)
+		}
+		from = append(from, u...)
+	}
+	from = append(from, 0)
+
+	var op SHFILEOPSTRUCTW
+	op.WFunc = FO_DELETE
+	op.PFrom = uintptr(unsafe.Pointer(&from[0]))
+	op.FFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+
+	ret, _, _ := procSHFileOperationW.Call(uintptr(unsafe.Pointer(&op)), 0, 0)
+	if op.FAnyOperationsAborted != 0 {
+		return fmt.Errorf("操作被中止")
+	}
+	// 与单条版本同样的坑：返回值不可靠，以"文件还在不在"为准。
+	var left []string
+	for _, p := range paths {
+		if _, err := os.Lstat(p); err == nil {
+			left = append(left, p)
+		}
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	return fmt.Errorf("SHFileOperation 返回 %#x，%d 个路径仍在原处", ret, len(left))
+}

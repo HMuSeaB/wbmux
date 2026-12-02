@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// BuildExcludes 是往客户端备份排除清单里追加的规则。
+// BuildExcludes 是往客户端备份排除清单里追加的**通配规则**。
 //
 // 为什么要加：客户端默认清单里有 node_modules、.git、各种语言缓存，却没有
 // target/、obj/、*.pdb。而 modify_backup 是"改文件前的副本"，构建一次就
@@ -23,6 +23,31 @@ var BuildExcludes = []string{
 	"**/obj/**", "**/bin/Debug/**", "**/bin/Release/**",
 	"**/*.pdb", "**/*.ilk", "**/*.exp", "**/*.lib",
 	"**/*.dSYM/**", "**/*.o", "**/*.a",
+}
+
+// ClientDataSubdirs 是客户端**自己的**数据子目录，按绝对路径排除。
+//
+// 为什么必须单独列：客户端的默认排除清单里已经有 debug / statsig / plugins /
+// binaries 这些自留地，唯独漏了 projects（对话正文 jsonl）和 workspace
+// （sessions 里的 modify_backup）。结果是它在备份自己的备份、也在备份
+// 每轮都会变化的对话文件——2026-12-02 实测单个会话的 2.1GB 备份里，
+// .jsonl 副本占 378MB / 1991 个文件，每聊一轮就多一份。
+//
+// 这些目录里没有用户代码：agent 真正编辑的仓库在 D:\ 下，不受影响。
+// 排除它们等于"让客户端别把自己算成工作区文件"。
+var ClientDataSubdirs = []string{
+	"projects", "workspace", "logs", "traces", "blobs",
+	"file-history", "changes-detail", "file-tree-manifests",
+}
+
+// ExcludePatterns 返回某台机器上要补齐的完整规则列表：
+// 通配规则 + 该数据根下的客户端自留目录（绝对路径）。
+func ExcludePatterns(root string) []string {
+	out := append([]string(nil), BuildExcludes...)
+	for _, sub := range ClientDataSubdirs {
+		out = append(out, filepath.Join(root, sub))
+	}
+	return out
 }
 
 // Exclusion 是一次排除规则变更的结果。
@@ -120,7 +145,7 @@ func AddBuildExcludes(root string, activeDays int) Exclusion {
 			have[r] = true
 		}
 		added := 0
-		for _, p := range BuildExcludes {
+		for _, p := range ExcludePatterns(root) {
 			if !have[p] {
 				roots = append(roots, p)
 				added++
@@ -147,7 +172,7 @@ func RemoveBuildExcludes(root string, activeDays int) Exclusion {
 		activeDays = 30
 	}
 	ours := map[string]bool{}
-	for _, p := range BuildExcludes {
+	for _, p := range ExcludePatterns(root) {
 		ours[p] = true
 	}
 	var res Exclusion
