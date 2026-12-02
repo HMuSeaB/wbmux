@@ -1105,7 +1105,8 @@
       <code>.git</code>、各种语言缓存，唯独没有 <code>target/</code>、<code>*.pdb</code>。
       <br>
       <span class="desc">这里只<strong>追加</strong>规则，不动客户端原有的判断；改的是最近 30 天活跃的会话。
-      后悔了点「撤销」，只删我们加过的那几条。</span>
+      客户端每次会话启动都会用内置默认值<strong>重写</strong>这份清单，所以点过「补齐」之后
+      wbmux 会每 90 秒巡检一次、把缺的补回来；点「撤销」则连巡检一起关掉。</span>
     </p>
     <div class="row" style="margin-top:12px">
       <button class="primary" id="btn-storage-exclude-add">补齐排除规则</button>

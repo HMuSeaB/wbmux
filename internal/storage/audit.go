@@ -109,6 +109,9 @@ type Report struct {
 	// 会话目录总体情况，用来解释"空会话"这一类。
 	SessionsTotal int `json:"sessionsTotal"`
 	SessionsEmpty int `json:"sessionsEmpty"`
+	// ExclusionsEnabled 表示排除规则的守护是否开着（用户在面板上点过补齐、
+	// 且没点撤销）。界面据此显示"守护中"或"未启用"。
+	ExclusionsEnabled bool `json:"exclusionsEnabled"`
 }
 
 // 编译产物的后缀与路径段。与 tools/wb-cleanup.ps1 里的表保持一致；
@@ -150,7 +153,7 @@ func Scan(root string, opts Options) (Report, error) {
 	opts = opts.Fill()
 	now := time.Now()
 	cutoff := now.AddDate(0, 0, -opts.Days)
-	out := Report{Root: root, Days: opts.Days}
+	out := Report{Root: root, Days: opts.Days, ExclusionsEnabled: ExclusionsEnabled(root)}
 
 	sums := map[Kind]*Category{}
 	for _, k := range KindOrder {
