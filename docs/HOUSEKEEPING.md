@@ -81,14 +81,17 @@ prune 完成后用返回的增量更新数字，不重扫。
 
 ## 六、实现顺序与工作量
 
-| 步 | 内容 | 估算 |
-|---|---|---|
-| 1 | `internal/storage`：audit（`filepath.WalkDir`，跨平台）+ 单元测试 | 2–3h |
-| 2 | prune：按类型 + 天数，复用回收站实现 | 2–3h |
-| 3 | exclude：写 `excluded_backup_roots.json`，可撤销（记录我们加的规则） | 1h |
-| 4 | 面板页 + 导航项 | 3–4h |
-| 5 | Skill 包装（含 SKILL.md 与触发词） | 1h |
-| 6 | `wb-cleanup.ps1` 退化为"面板没开着时的应急入口"，README 标明主入口已改为面板 | 0.5h |
+| 步 | 内容 | 估算 | 状态 |
+|---|---|---|---|
+| 1 | `internal/storage`：audit（`filepath.WalkDir`，跨平台）+ 单元测试 | 2–3h | ✅ PR #17 |
+| 2 | prune：按类型 + 天数，复用回收站实现 | 2–3h | ✅ PR #17 |
+| 3 | exclude：写 `excluded_backup_roots.json`，可撤销（记录我们加的规则） | 1h | ✅ PR #17 |
+| 4 | 面板页 + 导航项 | 3–4h | ✅ PR #17 |
+| 5 | Skill 包装（含 SKILL.md 与触发词） | 1h | ✅ `~/.workbuddy/skills/wb-cache-cleanup` |
+| 6 | `wb-cleanup.ps1` 退化为"面板没开着时的应急入口" | 0.5h | ⏳ 待改 README |
+
+实测（2026-12-02，本机）：盘点 3.76GB（备份 2.67GB / 日志 1.00GB / 追踪 85MB），
+勾选"构建产物"后可回收 582MB / 8125 个文件；预演不落盘。
 
 ## 七、风险与护栏
 

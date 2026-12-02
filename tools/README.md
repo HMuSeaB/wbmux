@@ -16,7 +16,7 @@ wbmux 自身是零第三方依赖的 Go 程序，这里的脚本不会参与构�
 | `sqlite/` | `immutable_read.py` | 只读查客户端数据库，不碰 `-wal`/`-shm` |
 | `go-tmp/` | `clean_gotmp.py` | 清理 `go build` 被中断后泄漏的临时目录 |
 | `recycle-noise/` | `main.go` | 查出是"谁"在往回收站塞垃圾，并清掉噪声 |
-| `./` | `wb-cleanup.ps1` | 清工作区备份/日志缓存与空会话，并让备份跳过构建产物 |
+| `./` | `wb-cleanup.ps1` | **应急用**：面板「存储清理」没开着时清缓存。主入口已是 `/api/storage/*` |
 | `./` | `wb-export-conversations.py` | 把历史对话导出成「每个工作区一个 md」，删会话前先留底 |
 
 ## 为什么每一类都值得留下
