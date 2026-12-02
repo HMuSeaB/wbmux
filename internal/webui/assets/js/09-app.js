@@ -245,6 +245,27 @@
   document.getElementById("btn-recycle-scan").addEventListener("click", loadRecycle);
   // 三档的清理按钮由 renderRecycle 动态创建（每次重绘都是新元素），
   // 点击处理直接绑在创建处，不在这里 addEventListener——那样会找不到元素。
+  // 间隔下拉：只在用户真的改了才发请求，且把当前开关状态一起带上——
+  // 服务端是"整体状态"语义，只传间隔会把开关口径搞模糊。
+  var selRecycleInterval = document.getElementById("recycle-auto-interval");
+  if (selRecycleInterval) {
+    selRecycleInterval.addEventListener("change", function (ev) {
+      var minutes = parseInt(ev.target.value, 10);
+      if (!minutes) return;
+      var on = document.getElementById("recycle-auto").checked;
+      api("/api/recycle/auto", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: on, intervalMinutes: minutes })
+      }).then(function (auto) {
+        applyAutoState(auto);
+        toast("清理间隔已改为 " + minutes + " 分钟" + (on ? "" : "（开关仍关闭）"), "ok");
+      }).catch(function (e) {
+        toast("改间隔失败：" + e.message, "bad");
+      });
+    });
+  }
+
   document.getElementById("recycle-auto").addEventListener("change", function (ev) {
     api("/api/recycle/auto", {
       method: "POST",

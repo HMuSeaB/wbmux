@@ -433,6 +433,23 @@
     if (!auto) return;
     var cb = document.getElementById("recycle-auto");
     if (cb) cb.checked = !!auto.enabled;
+    // 间隔由服务端返回（形如 "30m0s"），写回下拉。解析失败就保持原样，
+    // 不要让一个格式变化把选择框清空。
+    var sel = document.getElementById("recycle-auto-interval");
+    if (sel && auto.interval) {
+      var m = /^(?:([0-9]+)h)?(?:([0-9]+)m)?/.exec(String(auto.interval));
+      if (m) {
+        var mins = (parseInt(m[1] || "0", 10) * 60) + parseInt(m[2] || "0", 10);
+        if (mins > 0) {
+          var opt = sel.querySelector('option[value="' + mins + '"]');
+          if (opt) sel.value = String(mins);
+        }
+      }
+    }
+    var inote = document.getElementById("recycle-interval-note");
+    if (inote) {
+      inote.textContent = auto.enabled ? "改完立刻生效，不用重启" : "开启后按这个间隔执行";
+    }
     var note = document.getElementById("recycle-auto-state");
     if (note) {
       note.textContent = auto.enabled

@@ -31,9 +31,42 @@ import (
 // 开启后只清"已识别的噪声"，绝不碰用户文件（见 recyclenoise.Clean 的
 // All 选项恒为 false）。
 
-// autoCleanInterval 是自动清理的间隔下限。太频繁没意义——
-// 噪声的增长速度和"你干了多少活"相关，不是按秒涨的。
-const autoCleanInterval = 30 * time.Minute
+// 自动清理间隔：默认 30 分钟，可配 5 分钟 ~ 24 小时。
+//
+// 下限 5 分钟：扫一遍要读几千个 $I 元数据，再密就是空转。
+// 上限 24 小时：再长就不叫"自动"了，不如手动。
+const (
+	defaultAutoCleanInterval = 30 * time.Minute
+	minAutoCleanInterval     = 5 * time.Minute
+	maxAutoCleanInterval     = 24 * time.Hour
+)
+
+// normalizeAutoCleanInterval 把任意分钟数夹到合法区间。0 或负数取默认值。
+//
+// 夹紧而不是报错：界面上给的是下拉选项，理论上不会越界；但配置文件是
+// 手可以改的，越界值应当被就地修正，而不是让定时器以 1 秒的间隔空转。
+func normalizeAutoCleanInterval(minutes int) time.Duration {
+	if minutes <= 0 {
+		return defaultAutoCleanInterval
+	}
+	d := time.Duration(minutes) * time.Minute
+	if d < minAutoCleanInterval {
+		return minAutoCleanInterval
+	}
+	if d > maxAutoCleanInterval {
+		return maxAutoCleanInterval
+	}
+	return d
+}
+
+// autoCleanInterval 读配置里的间隔；读不出来就用默认值。
+func autoCleanInterval() time.Duration {
+	cfg, err := config.Load()
+	if err != nil || cfg.AutoCleanIntervalMin == nil {
+		return defaultAutoCleanInterval
+	}
+	return normalizeAutoCleanInterval(*cfg.AutoCleanIntervalMin)
+}
 
 // AutoCleanState 是自动清理的当前状态，给界面显示。
 type AutoCleanState struct {
@@ -135,6 +168,8 @@ func (s *Server) handleRecycleAuto(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Enabled bool `json:"enabled"`
+		// IntervalMinutes 可选：不传就沿用现有配置（界面只在用户改下拉时传）。
+		IntervalMinutes *int `json:"intervalMinutes"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体无法解析")
@@ -147,6 +182,11 @@ func (s *Server) handleRecycleAuto(w http.ResponseWriter, r *http.Request) {
 	on := req.Enabled
 	if err := s.updateConfig(func(c *config.Config) error {
 		c.AutoCleanRecycle = &on
+		if req.IntervalMinutes != nil {
+			m := normalizeAutoCleanInterval(*req.IntervalMinutes)
+			minutes := int(m / time.Minute)
+			c.AutoCleanIntervalMin = &minutes
+		}
 		return nil
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存配置失败："+err.Error())
@@ -158,8 +198,10 @@ func (s *Server) handleRecycleAuto(w http.ResponseWriter, r *http.Request) {
 	autoMu.Unlock()
 
 	if req.Enabled {
+		// 间隔可能刚被改过：先停旧循环，再按新间隔起，否则改完还是按老的跑。
+		stopAutoClean()
 		startAutoClean()
-		s.logf("回收站自动清理已开启，间隔 %s", autoCleanInterval)
+		s.logf("回收站自动清理已开启，间隔 %s", autoCleanInterval())
 	} else {
 		s.logf("回收站自动清理已关闭")
 	}
@@ -182,7 +224,7 @@ func autoSnapshot() AutoCleanState {
 
 	st := AutoCleanState{
 		Enabled:     enabled,
-		Interval:    autoCleanInterval.String(),
+		Interval:    autoCleanInterval().String(),
 		LastRemoved: removed,
 	}
 	if !last.IsZero() {
@@ -214,8 +256,9 @@ func (s *Server) resumeAutoClean() {
 	autoMu.Lock()
 	autoEnabled = true
 	autoMu.Unlock()
+	stopAutoClean()
 	startAutoClean()
-	s.logf("回收站自动清理已按上次设置恢复开启，间隔 %s", autoCleanInterval)
+	s.logf("回收站自动清理已按上次设置恢复开启，间隔 %s", autoCleanInterval())
 }
 
 // startAutoClean 起后台循环。重复调用是安全的（只起一个）。
@@ -238,7 +281,7 @@ func startAutoClean() {
 
 // autoCleanLoop 是后台循环本体。
 func autoCleanLoop(stop <-chan struct{}) {
-	t := time.NewTicker(autoCleanInterval)
+	t := time.NewTicker(autoCleanInterval())
 	defer t.Stop()
 	for {
 		select {

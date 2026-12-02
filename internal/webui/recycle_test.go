@@ -174,3 +174,75 @@ func TestResumeAutoCleanFollowsConfig(t *testing.T) {
 		t.Error("恢复成开启后，后台循环却没起来")
 	}
 }
+
+// TestAutoCleanIntervalConfigurable 钉住"间隔能改且会落盘"。
+//
+// 原来间隔写死 30 分钟：勾上开关后要等半小时才看到第一次效果，用户会
+// 以为没生效（2026-12-02 用户原话"时间 30min 应该可以做一个可以选择时间"）。
+// 落盘同样重要——重启后变回 30 分钟，等于这个选项是个摆设。
+func TestAutoCleanIntervalConfigurable(t *testing.T) {
+	srv := newRecycleTestServer(t)
+	defer stopAutoClean()
+
+	post := func(body string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/recycle/auto", strings.NewReader(body))
+		req.Header.Set("X-Wbmux-Token", srv.token)
+		w := httptest.NewRecorder()
+		srv.handleRecycleAuto(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("状态码 %d：%s", w.Code, w.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	out := post(`{"enabled":true,"intervalMinutes":10}`)
+	if got := out["interval"]; got != "10m0s" {
+		t.Errorf("接口回的间隔 = %v，期望 10m0s", got)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AutoCleanIntervalMin == nil || *cfg.AutoCleanIntervalMin != 10 {
+		t.Fatalf("间隔没落盘：%+v", cfg.AutoCleanIntervalMin)
+	}
+
+	// 越界值要被夹紧，而不是原样写进去
+	out = post(`{"enabled":true,"intervalMinutes":1}`)
+	if got := out["interval"]; got != "5m0s" {
+		t.Errorf("1 分钟应被夹到 5m0s，得到 %v", got)
+	}
+
+	// 不传间隔时沿用上次设置，别被重置成默认值
+	out = post(`{"enabled":true}`)
+	if got := out["interval"]; got != "5m0s" {
+		t.Errorf("不传间隔时应沿用 5m0s，得到 %v", got)
+	}
+}
+
+// TestNormalizeAutoCleanInterval 钉住夹紧边界。
+func TestNormalizeAutoCleanInterval(t *testing.T) {
+	cases := []struct {
+		in   int
+		want string
+	}{
+		{0, defaultAutoCleanInterval.String()},
+		{-5, defaultAutoCleanInterval.String()},
+		{4, minAutoCleanInterval.String()},
+		{5, "5m0s"},
+		{720, "12h0m0s"},
+		{1440, maxAutoCleanInterval.String()},
+		{100000, maxAutoCleanInterval.String()},
+	}
+	for _, c := range cases {
+		if got := normalizeAutoCleanInterval(c.in).String(); got != c.want {
+			t.Errorf("normalizeAutoCleanInterval(%d) = %s，期望 %s", c.in, got, c.want)
+		}
+	}
+}
