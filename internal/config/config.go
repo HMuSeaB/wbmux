@@ -57,6 +57,13 @@ type Config struct {
 	// 那种"设置自己会消失"比没有这个设置更糟。
 	AutoCleanRecycle *bool `json:"autoCleanRecycle,omitempty"`
 
+	// AutoCleanIntervalMin 是自动清理的间隔（分钟）。nil 表示用默认值。
+	//
+	// 为什么做成可配：30 分钟对"整天开着电脑"够用，但对"临时盯一会儿"太长——
+	// 用户勾上开关后要等半小时才看到第一次效果，会以为没生效。反过来也不该
+	// 允许太小：扫一遍回收站要读几千个 $I 元数据，间隔太密纯属空转。
+	AutoCleanIntervalMin *int `json:"autoCleanIntervalMin,omitempty"`
+
 	// GUIToken 是图形界面的访问令牌，持久化保存。
 	//
 	// # 为什么不做成"每次启动随机"
