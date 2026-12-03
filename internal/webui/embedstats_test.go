@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -728,5 +729,36 @@ func TestEmbedStatsFusionDoesNotMistakeGatewayForLocal(t *testing.T) {
 	}
 	if resp.Last["contextScale"] != "heavy" {
 		t.Errorf("123k 应为 heavy，得到 %v", resp.Last["contextScale"])
+	}
+}
+
+// TestEmbedShowsExpiryTime 钉住"到期要显示到分钟，不能只给日期"。
+//
+// 2026-12-03 用户反馈：胶囊里写着"12/05 ×2"，但两张卡其实是 13:06 和 16:06
+// 到期，光看日期会以为还有一整天。模板里必须：
+//   1) 有把到期时刻转成"今天/明天 + HH:mm"的函数；
+//   2) 24 小时内到期且仍有余额时，额外给一行提示。
+//
+// 这条只能断言"模板里有这些东西"——渲染逻辑在浏览器里，Go 侧看不见。
+// 真机验证另做（用 headless 打开 /embed 读文本），这里防的是"顺手删掉"。
+func TestEmbedShowsExpiryTime(t *testing.T) {
+	raw, err := assets.ReadFile("assets/embed.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	for _, must := range []string{
+		"function fmtExpiry(",
+		`new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])`,
+		`"今天 " + hhmm`,
+		`"明天 " + hhmm`,
+	} {
+		if !strings.Contains(page, must) {
+			t.Errorf("embed.html 缺少 %q：到期时刻的展示被改坏了", must)
+		}
+	}
+	// 告警行：变量名与文案
+	if !strings.Contains(page, "urgentCount") || !strings.Contains(page, "积分将清零") {
+		t.Error("embed.html 缺少 24 小时内到期的提醒行")
 	}
 }

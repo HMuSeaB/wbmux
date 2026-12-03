@@ -205,7 +205,10 @@
   .qbar i.low { background: var(--warn); }
   .qmeta { font-size: 10.5px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
   .qexp { font-size: 10px; color: var(--ink-3); min-width: 52px; font-variant-numeric: tabular-nums; }
-  .qexp.hot { color: var(--warn); font-weight: 600; }
+  .qexp.hot { color: var(--bad); font-weight: 700; }
+  .qexp.warn { color: var(--warn); font-weight: 600; }
+  .qwarn { font-size: 10.5px; color: var(--warn); padding: 2px 0 0 0; }
+  .qwarn b { color: var(--bad); }
   .qmore { font-size: 10px; color: var(--ink-3); padding: 4px 0 2px 60px; }
   /* ---- 窄栏自适应 ----
      面板是嵌在客户端侧边的 iframe，宽度常常只有 300–360px。
@@ -530,6 +533,32 @@
     var m = /^\d{4}-(\d{2})-(\d{2})/.exec(v || "");
     return m ? m[1] + "/" + m[2] : (v ? "—" : "—");
   }
+
+  // fmtExpiry 把官方到期时刻（"2026-12-05 13:06:03"）变成"看起来就知道还剩多久"的形式。
+  //
+  // 只给日期不够：这些卡是签到一天一张发的，到期时间精确到分。用户在 12/04
+  // 晚上看到"12/05 ×2"，会以为还有一整天，实际可能是第二天早上 10:08 就清零。
+  //
+  // 返回 { text, hours, tone }：tone 为 "" / "warn"（24h 内）/ "hot"（6h 内）。
+  function fmtExpiry(v, now) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(v || "");
+    if (!m) return { text: shortDate(v), hours: 0, tone: "" };
+    var d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+    var cur = now || new Date();
+    var hours = (d.getTime() - cur.getTime()) / 3600000;
+    var hhmm = m[4] + ":" + m[5];
+    var text;
+    if (hours <= 0) {
+      text = "已过期";
+    } else if (d.toDateString() === cur.toDateString()) {
+      text = "今天 " + hhmm;
+    } else {
+      var tomorrow = new Date(cur.getTime() + 86400000);
+      text = d.toDateString() === tomorrow.toDateString() ? "明天 " + hhmm : m[2] + "/" + m[3] + " " + hhmm;
+    }
+    var tone = hours <= 6 ? "hot" : (hours <= 24 ? "warn" : "");
+    return { text: text, hours: hours, tone: tone };
+  }
   function fmtNum(n) {
     var v = Math.round(n * 100) / 100;
     return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -795,14 +824,19 @@
         head.appendChild(hs);
         rows.appendChild(head);
 
-        // 卡可能有几十张（签到每天发一张），面板放不下，按到期日聚合。
+        // 卡可能有几十张（签到每天发一张），面板放不下，按**到期时刻**聚合。
+        //
+        // 原来是按"日"聚合，于是 10:08 和 21:32 的两张卡挤成"12/05 ×2"，
+        // 用户看不出哪张先清零（2026-12-03 用户的反馈：光日期不够）。
+        // 同一分钟到期的卡才合并，键用原始 expiresAt 字符串——它本身就是
+        // 秒级唯一的，不需要再算一次。
         var groups = [];
-        var byDay = {};
+        var byExp = {};
         p.cards.forEach(function (c) {
-          var d = shortDate(c.expiresAt);
-          var g = byDay[d];
+          var key = c.expiresAt || "unknown";
+          var g = byExp[key];
           if (!g) {
-            g = byDay[d] = { day: d, count: 0, total: 0, used: 0, daysLeft: c.daysLeft, expiresAt: c.expiresAt };
+            g = byExp[key] = { day: shortDate(c.expiresAt), count: 0, total: 0, used: 0, daysLeft: c.daysLeft, expiresAt: c.expiresAt };
             groups.push(g);
           }
           g.count += 1;
@@ -813,6 +847,20 @@
         // 用尽的组不占位（余额为 0 的卡看一眼就知道没了），最多列 5 组，
         // 其余折成一行"还有 N 组"——面板高度有限，最近到期的才是要看的。
         var live = groups.filter(function (g) { return g.total - g.used > 0; });
+
+        // 24 小时内到期、还有余额的，单独汇总一句。这是"提醒"真正起作用的地方：
+        // 面板不常开，但一打开就该看到"今晚有 39 积分要清零"。
+        var now = new Date();
+        var urgentCount = 0, urgentSum = 0, urgentHours = Infinity;
+        live.forEach(function (g) {
+          var e = fmtExpiry(g.expiresAt, now);
+          if (e.hours > 0 && e.hours <= 24 && g.total - g.used > 0) {
+            urgentCount += 1;
+            urgentSum += g.total - g.used;
+            urgentHours = Math.min(urgentHours, e.hours);
+          }
+        });
+
         var rest = live.length - 5;
         var restSum = 0;
         live.slice(5).forEach(function (g) { restSum += g.total - g.used; });
@@ -822,12 +870,15 @@
           var cardEl = document.createElement("div");
           cardEl.className = "qcard";
 
-          // 到期日放最左：多张卡时，先看"哪张先没"比看用量更要紧。
+          // 到期时刻放最左：多张卡时，先看"哪张先没"比看用量更要紧。
+          // 显示到分钟，"今天/明天"优先，比 12/05 更让人有紧迫感。
           var ce = document.createElement("span");
-          var hot = g.daysLeft > 0 && g.daysLeft <= 3;
-          ce.className = "qexp" + (hot ? " hot" : "");
-          ce.textContent = g.day + (g.count > 1 ? " ×" + g.count : "");
-          ce.title = g.expiresAt + (g.daysLeft ? " · 还有 " + g.daysLeft + " 天" : " · 已到期");
+          var exp = fmtExpiry(g.expiresAt, now);
+          ce.className = "qexp" + (exp.tone ? " " + exp.tone : "");
+          ce.textContent = exp.text + (g.count > 1 ? " ×" + g.count : "");
+          ce.title = g.expiresAt + (exp.hours > 0
+            ? " · 还剩 " + (exp.hours < 1 ? Math.round(exp.hours * 60) + " 分钟" : exp.hours.toFixed(1) + " 小时")
+            : " · 已到期");
 
           var cb = document.createElement("div");
           cb.className = "qbar";
@@ -851,6 +902,17 @@
           more.className = "qmore";
           more.textContent = "还有 " + rest + " 组 · " + fmtNum(restSum) + " 积分";
           rows.appendChild(more);
+        }
+
+        if (urgentCount > 0) {
+          var warn = document.createElement("div");
+          warn.className = "qwarn";
+          warn.appendChild(document.createTextNode("⚠ " + urgentCount + " 组 "));
+          var b = document.createElement("b");
+          b.textContent = (urgentHours < 1 ? Math.round(urgentHours * 60) + " 分钟" : Math.round(urgentHours) + " 小时");
+          warn.appendChild(b);
+          warn.appendChild(document.createTextNode(" 内到期 · " + fmtNum(urgentSum) + " 积分将清零"));
+          rows.appendChild(warn);
         }
         return;
       }
