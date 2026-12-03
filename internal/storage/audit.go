@@ -69,6 +69,12 @@ type Options struct {
 	// MinEmptyBytes 小于它的会话目录算空壳。默认 200KB：
 	// 真正有对话的会话会带上 jsonl 与快照，不会小到这个量级。
 	MinEmptyBytes int64
+	// All 为真时忽略年龄判据：凡是这个类别里的东西都算可回收。
+	//
+	// 为什么需要：备份/日志默认留 14 天，可用户看到"占用 2.85GB、可回收 0 B"
+	// 会以为清不掉（2026-12-03 用户的反馈）。事实是判据太保守，而界面上没有
+	// 地方能表达"我现在就想全清"。
+	All bool
 	// BuildArtifacts 为真时，备份里的编译产物不论年龄都算可回收。
 	// 它们能由重新构建得到，留着没有任何恢复价值，却是体积最贵的一类。
 	BuildArtifacts bool
@@ -109,6 +115,8 @@ type Report struct {
 	// 会话目录总体情况，用来解释"空会话"这一类。
 	SessionsTotal int `json:"sessionsTotal"`
 	SessionsEmpty int `json:"sessionsEmpty"`
+	// All 表示这次盘点忽略年龄判据（"清全部"模式）。
+	All bool `json:"all"`
 	// ExclusionsEnabled 表示排除规则的守护是否开着（用户在面板上点过补齐、
 	// 且没点撤销）。界面据此显示"守护中"或"未启用"。
 	ExclusionsEnabled bool `json:"exclusionsEnabled"`
@@ -153,7 +161,11 @@ func Scan(root string, opts Options) (Report, error) {
 	opts = opts.Fill()
 	now := time.Now()
 	cutoff := now.AddDate(0, 0, -opts.Days)
+	if opts.All {
+		cutoff = now
+	}
 	out := Report{Root: root, Days: opts.Days, ExclusionsEnabled: ExclusionsEnabled(root)}
+	out.All = opts.All
 
 	sums := map[Kind]*Category{}
 	for _, k := range KindOrder {
@@ -197,8 +209,11 @@ func Scan(root string, opts Options) (Report, error) {
 			// 空壳判定：整个目录小 + 久未动。用目录 mtime 而不是内部文件——
 			// 空目录里只剩锁文件，文件 mtime 会被客户端反复刷新。
 			if dirBytes < opts.MinEmptyBytes {
-				if info, err := e.Info(); err == nil &&
-					info.ModTime().Before(now.AddDate(0, 0, -opts.EmptySessionDays)) {
+				emptyCut := now.AddDate(0, 0, -opts.EmptySessionDays)
+				if opts.All {
+					emptyCut = now
+				}
+				if info, err := e.Info(); err == nil && info.ModTime().Before(emptyCut) {
 					out.SessionsEmpty++
 					c := sums[KindEmptySessions]
 					c.Bytes += dirBytes

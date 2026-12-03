@@ -361,3 +361,54 @@ func TestEnsureExclusionsRestoresAfterClientRewrite(t *testing.T) {
 		t.Errorf("撤销后不应再补，实际 %d", n)
 	}
 }
+
+// TestAllModeIgnoresAge 钉住"全部"范围：
+//
+// 默认 14 天判据下，刚清过的机器会显示"占用 2.85GB、可回收 0 B"，
+// 用户以为清不掉（2026-12-03 的反馈）。All=true 时年龄不再参与判断，
+// 整个类别都算可回收——这是界面上"全部（不论年龄）"那条选项的后端语义。
+func TestAllModeIgnoresAge(t *testing.T) {
+	root := t.TempDir()
+	fresh := time.Hour
+	mkFile(t, filepath.Join(root, "logs", "a.log"), 500, fresh)
+	mkFile(t, filepath.Join(root, "log-2", "x"), 0, fresh) // 无关文件，确认不会被扫进来
+	mkFile(t, filepath.Join(root, "traces", "t.json"), 300, fresh)
+
+	// 默认判据：都是新的，无可回收
+	rep, err := Scan(root, Options{Days: 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rep.Categories {
+		if c.Key == KindLogs && c.ReclaimableBytes != 0 {
+			t.Errorf("14 天判据下新日志不该算可回收，得到 %d", c.ReclaimableBytes)
+		}
+	}
+
+	// All：同一条日志变成可回收
+	rep, err = Scan(root, Options{All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs Category
+	for _, c := range rep.Categories {
+		if c.Key == KindLogs {
+			logs = c
+		}
+	}
+	if logs.ReclaimableBytes != 500 {
+		t.Errorf("All 模式下日志应全部可回收（500），得到 %d", logs.ReclaimableBytes)
+	}
+	if !rep.All {
+		t.Error("报告里应标记 all=true，界面据此提示")
+	}
+
+	// 计划侧同样生效
+	plan, err := PlanPrune(root, []Kind{KindLogs}, Options{All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Files != 1 {
+		t.Errorf("All 模式下应计划 1 个文件，得到 %d", plan.Files)
+	}
+}

@@ -58,6 +58,9 @@ func PlanPrune(root string, kinds []Kind, opts Options) (Plan, error) {
 
 	now := time.Now()
 	cutoff := now.AddDate(0, 0, -opts.Days)
+	if opts.All {
+		cutoff = now
+	}
 	sessRoot := filepath.Join(root, "workspace", "sessions")
 
 	if want[KindBackups] {
@@ -143,6 +146,9 @@ func PlanPrune(root string, kinds []Kind, opts Options) (Plan, error) {
 			return Plan{}, err
 		}
 		emptyCut := now.AddDate(0, 0, -opts.EmptySessionDays)
+		if opts.All {
+			emptyCut = now
+		}
 		for _, e := range entries {
 			if !e.IsDir() {
 				continue

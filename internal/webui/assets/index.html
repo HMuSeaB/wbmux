@@ -1103,6 +1103,16 @@
     <div class="row" style="margin-top:14px">
       <button id="btn-storage-scan">重新盘点</button>
       <label class="check" style="margin:0">
+        <span>范围
+          <select id="storage-range" style="margin-left:6px;height:28px;font-size:12px;padding:2px 8px;border-radius:6px;background:var(--g1);border:1px solid var(--border);color:var(--ink)">
+            <option value="7">7 天前</option>
+            <option value="14" selected>14 天前</option>
+            <option value="30">30 天前</option>
+            <option value="all">全部（不论年龄）</option>
+          </select>
+        </span>
+      </label>
+      <label class="check" style="margin:0">
         <input type="checkbox" id="chk-storage-artifacts">
         <span>把构建产物副本也算可回收
           <span class="desc">.pdb/.obj 这类能重新构建，留着没有恢复价值</span>
