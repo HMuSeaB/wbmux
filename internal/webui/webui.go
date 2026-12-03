@@ -366,6 +366,7 @@ func (s *Server) Start() error {
 	// 存储清理：盘点与"缓存类"回收，与 /api/sessions/* 分开——
 	// 那边动的是对话本身（不可逆），这边只动备份/日志（进回收站）。
 	mux.HandleFunc("/api/storage/audit", s.guard(s.handleStorageAudit))
+	mux.HandleFunc("/api/storage/sessions", s.guard(s.handleStorageSessions))
 	mux.HandleFunc("/api/storage/prune", s.guard(s.handleStoragePrune))
 	mux.HandleFunc("/api/storage/exclude", s.guard(s.handleStorageExclude))
 	// 整页路由：不走 guard（失败要回 HTML 而不是 JSON），自己校验令牌。

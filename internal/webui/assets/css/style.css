@@ -639,6 +639,20 @@
   }
 
   /* ---------- 改动清单表格 ---------- */
+  /* 存储清理页的表格。原本给 table 挂了 class="table"，但样式表里压根没有
+     这条规则——列全挤在一起，数字彼此相连（"114.7 MB24.3 MB"），2026-12-03
+     截图里看得一清二楚。这里补一套本页专用的。 */
+  table.stable { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.stable th {
+    text-align: left; font-weight: 600; color: var(--ink-3);
+    padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap;
+  }
+  table.stable td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  table.stable td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  table.stable tr:hover td { background: var(--g3); }
+  table.stable td.act { text-align: right; white-space: nowrap; }
+  .sess-muted { font-size: 11px; color: var(--ink-3); }
+
   table.changes { width: 100%; border-collapse: collapse; font-size: 12px; }
   table.changes th {
     padding: 0 10px 7px 0; border-bottom: 1px solid var(--g4);

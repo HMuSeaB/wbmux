@@ -412,3 +412,50 @@ func TestAllModeIgnoresAge(t *testing.T) {
 		t.Errorf("All 模式下应计划 1 个文件，得到 %d", plan.Files)
 	}
 }
+
+// TestSessionsBreakdown 钉住"按会话拆三个分量"：
+// 备份可清、索引只统计、其它不动。以及单会话清理只碰它自己。
+func TestSessionsBreakdown(t *testing.T) {
+	root := t.TempDir()
+	old := 30 * 24 * time.Hour
+	fresh := time.Hour
+
+	mkFile(t, filepath.Join(root, "workspace", "sessions", "aaa", "modify_backup", "x.pdb"), 4000, fresh)
+	mkFile(t, filepath.Join(root, "workspace", "sessions", "aaa", "modify_backup", "old.go"), 1000, old)
+	mkFile(t, filepath.Join(root, "workspace", "sessions", "aaa", ".modify_backup_meta", "x.pdb"), 50, fresh)
+	mkFile(t, filepath.Join(root, "workspace", "sessions", "bbb", "modify_backup", "y.go"), 500, old)
+
+	list := Sessions(root, Options{Days: 14, BuildArtifacts: true})
+	if len(list) != 2 {
+		t.Fatalf("应有 2 个会话，得到 %d", len(list))
+	}
+	// 按总字节降序：aaa(5050) 在 bbb(500) 前
+	a, b := list[0], list[1]
+	if a.ID != "aaa" || b.ID != "bbb" {
+		t.Fatalf("排序不对：%s, %s", a.ID, b.ID)
+	}
+	if a.Backup != 5000 || a.Meta != 50 || a.Bytes != 5050 {
+		t.Errorf("aaa 拆分不对：backup=%d meta=%d bytes=%d", a.Backup, a.Meta, a.Bytes)
+	}
+	// 旧的 1000 + 产物 4000 都可回收；索引不算可回收
+	if a.Reclaimable != 5000 {
+		t.Errorf("aaa 可回收应为 5000，得到 %d", a.Reclaimable)
+	}
+	if b.Reclaimable != 500 {
+		t.Errorf("bbb 可回收应为 500，得到 %d", b.Reclaimable)
+	}
+
+	// 单会话清理：只含 aaa 的备份
+	plan, err := PlanSessionPrune(root, "aaa", Options{Days: 14, BuildArtifacts: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Files != 2 {
+		t.Errorf("aaa 应计划 2 个文件，得到 %d", plan.Files)
+	}
+	for _, it := range plan.Items {
+		if !strings.Contains(it.Path, "aaa") {
+			t.Errorf("单会话计划里混进了别人的文件：%s", it.Path)
+		}
+	}
+}

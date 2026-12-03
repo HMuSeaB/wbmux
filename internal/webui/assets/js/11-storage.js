@@ -41,7 +41,7 @@
     clear(box);
     storageLast = rep;
 
-    var table = el("table", { class: "table" });
+    var table = el("table", { class: "stable" });
     var head = el("tr");
     ["类别", "占用", "文件数", "可回收", ""].forEach(function (t) {
       head.appendChild(el("th", { text: t }));
@@ -51,14 +51,15 @@
     (rep.categories || []).forEach(function (c) {
       var tr = el("tr");
       tr.appendChild(el("td", { text: c.label }));
-      tr.appendChild(el("td", { text: storageBytes(c.bytes) }));
-      tr.appendChild(el("td", { text: String(c.files || 0) }));
+      tr.appendChild(el("td", { class: "num", text: storageBytes(c.bytes) }));
+      tr.appendChild(el("td", { class: "num", text: String(c.files || 0) }));
       var canFree = c.reclaimableBytes > 0;
       tr.appendChild(el("td", {
+        class: "num",
         text: canFree ? storageBytes(c.reclaimableBytes) : "—",
         style: canFree ? "" : "opacity:.45"
       }));
-      var act = el("td");
+      var act = el("td", { class: "act" });
       // 没有可回收项时不放按钮：点了什么都不会发生，比给出一个假按钮更糟。
       if (canFree) {
         var btn = el("button", { text: "清理", class: "" });
@@ -110,6 +111,112 @@
       .catch(function (e) {
         if (note) note.textContent = "盘点失败：" + e.message;
       });
+    loadStorageSessions();
+  }
+
+  // loadStorageSessions 拉会话级排行。与分类盘点分开请求：排行要顺带扫会话库
+  // 取标题，比数文件慢，失败也不该把上面的表格带崩。
+  function loadStorageSessions() {
+    var box = document.getElementById("storage-sessions");
+    if (!box) return;
+    box.textContent = "正在统计会话…";
+    api("/api/storage/sessions" + storageOptsQuery() + "&limit=15")
+      .then(function (data) { renderStorageSessions(data.sessions || [], data.scanError); })
+      .catch(function (e) { box.textContent = "会话统计失败：" + e.message; });
+  }
+
+  function storageWhen(ms) {
+    if (!ms) return "—";
+    var d = new Date(ms), now = new Date();
+    var days = Math.floor((now - d) / 86400000);
+    if (days <= 0) return "今天";
+    if (days === 1) return "昨天";
+    if (days < 30) return days + " 天前";
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+
+  function renderStorageSessions(list, scanErr) {
+    var box = document.getElementById("storage-sessions");
+    clear(box);
+    if (!list.length) {
+      box.appendChild(el("p", { class: "hint", text: "没有可统计的会话目录。" }));
+      return;
+    }
+    var table = el("table", { class: "stable" });
+    var head = el("tr");
+    ["会话", "备份", "索引", "合计", "最后活跃", ""].forEach(function (t) {
+      head.appendChild(el("th", { text: t }));
+    });
+    table.appendChild(head);
+
+    list.forEach(function (s) {
+      var tr = el("tr");
+      var title = el("td");
+      // 标题可能扫不出来（会话记录已删/库被锁）——退回 ID 前 8 位，
+      // 不要让整行变成空白，那样用户更不知道该清谁。
+      title.appendChild(el("div", { text: s.title || ("会话 " + (s.id || "").slice(0, 8)) }));
+      if (s.project) {
+        title.appendChild(el("div", {
+          class: "desc",
+          style: "font-size:11px;opacity:.6;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap",
+          text: s.project
+        }));
+      }
+      tr.appendChild(title);
+      tr.appendChild(el("td", { class: "num", text: storageBytes(s.backupBytes || 0) }));
+      tr.appendChild(el("td", { class: "num", text: storageBytes(s.metaBytes || 0) }));
+      tr.appendChild(el("td", { class: "num", text: storageBytes(s.bytes || 0) }));
+      tr.appendChild(el("td", { text: storageWhen(s.lastModMs) }));
+      var act = el("td", { class: "act" });
+      if ((s.reclaimableBytes || 0) > 0) {
+        var btn = el("button", { text: "清这条" });
+        btn.addEventListener("click", function () { pruneSession(s); });
+        act.appendChild(btn);
+      } else if ((s.backupBytes || 0) > 0) {
+        // 有备份但按当前范围不算"可回收"——直接说破，否则用户以为没得清。
+        act.appendChild(el("span", { class: "sess-muted", text: "范围外" }));
+      }
+      tr.appendChild(act);
+      table.appendChild(tr);
+    });
+    box.appendChild(table);
+
+    var total = 0;
+    list.forEach(function (s) { total += s.reclaimableBytes || 0; });
+    box.appendChild(el("p", {
+      class: "hint",
+      style: "margin-top:8px",
+      text: "前 " + list.length + " 个会话合计可回收 " + storageBytes(total) + "。" +
+        (scanErr ? "（标题读取失败：" + scanErr + "）" : "")
+    }));
+  }
+
+  // pruneSession 清单个会话的备份。
+  function pruneSession(s) {
+    var name = s.title || ("会话 " + (s.id || "").slice(0, 8));
+    if (!confirm("清理「" + name + "」的备份：\n\n" +
+      "将回收 " + storageBytes(s.reclaimableBytes) + "\n" +
+      "只动这个会话的 modify_backup，不碰对话正文与其他会话。\n" +
+      "全部移入回收站，可以还原。\n\n继续？")) return;
+    api("/api/storage/prune", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dryRun: false,
+        confirm: true,
+        sessionId: s.id,
+        days: storageRange().days,
+        emptyDays: 7,
+        all: storageRange().all,
+        buildArtifacts: !!(document.getElementById("chk-storage-artifacts") || {}).checked
+      })
+    })
+      .then(function (out) {
+        var r = out.result || {};
+        toast("已回收 " + storageBytes(r.trashedBytes || 0), r.failed ? "bad" : "ok");
+        loadStorage();
+      })
+      .catch(function (e) { toast("清理失败：" + e.message, "bad"); });
   }
 
   // pruneStorage 对单个类别执行清理。确认框里写清"多少、去哪"，

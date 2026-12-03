@@ -1123,6 +1123,18 @@
     <div id="storage-body" style="margin-top:14px"></div>
   </section>
   <section>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-layers"/></svg>会话占用排行</h2>
+    <p class="sub">
+      分类合计能回答"清哪一类"，回答不了"清谁的"。实际占空间的往往是某几个在跑构建的会话——
+      它们的 <code>modify_backup</code> 里抄着几百个编译中间产物。这里按会话列出备份 / 索引 / 其它，
+      可以只清其中一条。
+      <br>
+      <span class="desc">「清这条」只动该会话的备份，不碰别人的，也不碰对话正文；
+      清掉的进回收站可还原。</span>
+    </p>
+    <div id="storage-sessions" style="margin-top:14px"></div>
+  </section>
+  <section>
     <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-layers"/></svg>别再备份构建产物</h2>
     <p class="sub">
       备份是"改文件前的副本"，但客户端不看文件类型，构建产物也照抄——
