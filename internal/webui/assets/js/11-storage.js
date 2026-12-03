@@ -17,9 +17,23 @@
     return n + " B";
   }
 
+  // storageRange 返回当前选择：{all:boolean, days:number}。
+  //
+  // 为什么要有"全部"：默认 14 天判据下，一个刚清过不久的机器会显示
+  // "占用 2.85GB、可回收 0 B"，用户以为清不掉（2026-12-03 用户的反馈）。
+  // 判据是保守的方向，但界面上必须给一个"我现在就想全清"的出口。
+  function storageRange() {
+    var sel = document.getElementById("storage-range");
+    var v = sel ? sel.value : "14";
+    if (v === "all") return { all: true, days: 14 };
+    return { all: false, days: parseInt(v, 10) || 14 };
+  }
+
   function storageOptsQuery() {
     var chk = document.getElementById("chk-storage-artifacts");
-    return "?days=14&emptyDays=7" + (chk && chk.checked ? "&artifacts=1" : "");
+    var r = storageRange();
+    var q = r.all ? "?all=1&emptyDays=7&days=" + r.days : "?days=" + r.days + "&emptyDays=7";
+    return q + (chk && chk.checked ? "&artifacts=1" : "");
   }
 
   function renderStorage(rep) {
@@ -64,6 +78,19 @@
       text: "共 " + storageBytes(rep.totalBytes || 0) + "，按当前判据可回收 " + storageBytes(total) +
         "；会话目录 " + (rep.sessionsTotal || 0) + " 个，其中空壳 " + (rep.sessionsEmpty || 0) + " 个。"
     }));
+    if (!total && rep.categories && rep.categories.length) {
+      var anyBytes = 0;
+      rep.categories.forEach(function (c) { anyBytes += c.bytes || 0; });
+      if (anyBytes > 0) {
+        box.appendChild(el("p", {
+          class: "hint",
+          style: "color:var(--warn)",
+          text: rep.all
+            ? "「全部」模式下仍无可回收项：这些文件可能正被客户端占用。"
+            : "按 " + (rep.days || 14) + " 天判据没有够旧的文件。把「范围」改成「全部（不论年龄）」，或勾上「把构建产物副本也算可回收」。"
+        }));
+      }
+    }
     box.appendChild(el("p", {
       class: "hint",
       text: rep.exclusionsEnabled
@@ -98,8 +125,9 @@
         dryRun: false,
         confirm: true,
         kinds: [cat.key],
-        days: 14,
+        days: storageRange().days,
         emptyDays: 7,
+        all: storageRange().all,
         buildArtifacts: !!(document.getElementById("chk-storage-artifacts") || {}).checked
       })
     })
@@ -136,6 +164,7 @@
 
   document.getElementById("btn-storage-scan").addEventListener("click", loadStorage);
   document.getElementById("chk-storage-artifacts").addEventListener("change", loadStorage);
+  document.getElementById("storage-range").addEventListener("change", loadStorage);
   document.getElementById("btn-storage-exclude-add").addEventListener("click", function () {
     storageExclude("add", "补齐构建产物排除规则");
   });

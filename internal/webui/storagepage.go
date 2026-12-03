@@ -37,11 +37,12 @@ func (s *Server) storageRoot() string {
 }
 
 // storageOptions 从查询参数解析判据，缺省值交给 storage.Options.Fill。
-func storageOptions(days, emptyDays int, artifacts bool) storage.Options {
+func storageOptions(days, emptyDays int, artifacts, all bool) storage.Options {
 	return storage.Options{
 		Days:             days,
 		EmptySessionDays: emptyDays,
 		BuildArtifacts:   artifacts,
+		All:              all,
 	}.Fill()
 }
 
@@ -53,7 +54,8 @@ func (s *Server) handleStorageAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	opts := storageOptions(intParam(q.Get("days"), 14), intParam(q.Get("emptyDays"), 7), q.Get("artifacts") == "1")
+	opts := storageOptions(intParam(q.Get("days"), 14), intParam(q.Get("emptyDays"), 7),
+		q.Get("artifacts") == "1", q.Get("all") == "1")
 
 	rep, err := storage.Scan(s.storageRoot(), opts)
 	if err != nil {
@@ -71,6 +73,8 @@ type pruneRequest struct {
 	Days           int      `json:"days"`
 	EmptyDays      int      `json:"emptyDays"`
 	BuildArtifacts bool     `json:"buildArtifacts"`
+	// All 为真时忽略年龄：整个类别都清（"全部"范围）。
+	All bool `json:"all"`
 }
 
 // handleStoragePrune 预演或执行清理。GET 等价于全类别预演，方便直接打开看。
@@ -100,7 +104,7 @@ func (s *Server) handleStoragePrune(w http.ResponseWriter, r *http.Request) {
 	for _, k := range req.Kinds {
 		kinds = append(kinds, storage.Kind(k))
 	}
-	opts := storageOptions(req.Days, req.EmptyDays, req.BuildArtifacts)
+	opts := storageOptions(req.Days, req.EmptyDays, req.BuildArtifacts, req.All)
 
 	plan, err := storage.PlanPrune(s.storageRoot(), kinds, opts)
 	if err != nil {
