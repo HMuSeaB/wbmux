@@ -112,6 +112,47 @@
         if (note) note.textContent = "盘点失败：" + e.message;
       });
     loadStorageSessions();
+    loadStorageOthers();
+  }
+
+  // loadStorageOthers 拉"不清理但占地方"的目录。它比分类总量慢（几十万小文件），
+  // 所以单开一次请求，失败也不影响上面的表格。
+  function loadStorageOthers() {
+    var box = document.getElementById("storage-others");
+    if (!box) return;
+    box.textContent = "正在统计…";
+    api("/api/storage/others")
+      .then(function (data) { renderStorageOthers(data.others || []); })
+      .catch(function (e) { box.textContent = "统计失败：" + e.message; });
+  }
+
+  function renderStorageOthers(list) {
+    var box = document.getElementById("storage-others");
+    clear(box);
+    if (!list.length) {
+      box.appendChild(el("p", { class: "hint", text: "没有其它占用目录。" }));
+      return;
+    }
+    var table = el("table", { class: "stable" });
+    var head = el("tr");
+    ["项目", "占用", "文件数", "说明"].forEach(function (t) { head.appendChild(el("th", { text: t })); });
+    table.appendChild(head);
+    list.forEach(function (o) {
+      var tr = el("tr");
+      tr.appendChild(el("td", { text: o.label }));
+      tr.appendChild(el("td", { class: "num", text: storageBytes(o.bytes) }));
+      tr.appendChild(el("td", { class: "num", text: String(o.files || 0) }));
+      tr.appendChild(el("td", { class: "sess-muted", text: o.note || "" }));
+      table.appendChild(tr);
+    });
+    box.appendChild(table);
+    var total = 0;
+    list.forEach(function (o) { total += o.bytes || 0; });
+    box.appendChild(el("p", {
+      class: "hint",
+      style: "margin-top:8px",
+      text: "合计 " + storageBytes(total) + "，本页不处理。要减小它们：对话正文去「会话中心」删会话。"
+    }));
   }
 
   // loadStorageSessions 拉会话级排行。与分类盘点分开请求：排行要顺带扫会话库
