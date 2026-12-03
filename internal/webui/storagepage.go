@@ -244,3 +244,15 @@ func (s *Server) handleStorageSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{"sessions": usage, "scanError": scanErr})
 }
+
+// handleStorageOthers 返回"不清理但占地方"的目录占用。
+//
+// 单独一个入口而不是塞进 audit：blog/blobs/binaries 里常有几十万个小文件，
+// 算它们比算分类总量慢，不该让主表格跟着一起等。界面先出分类表，再补这一块。
+func (s *Server) handleStorageOthers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
+		return
+	}
+	writeJSON(w, map[string]any{"others": storage.Others(s.storageRoot())})
+}
