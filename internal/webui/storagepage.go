@@ -75,6 +75,8 @@ type pruneRequest struct {
 	BuildArtifacts bool     `json:"buildArtifacts"`
 	// All 为真时忽略年龄：整个类别都清（"全部"范围）。
 	All bool `json:"all"`
+	// SessionID 非空时只清这一个会话的备份（排行榜上的"清这条"）。
+	SessionID string `json:"sessionId"`
 }
 
 // handleStoragePrune 预演或执行清理。GET 等价于全类别预演，方便直接打开看。
@@ -100,13 +102,20 @@ func (s *Server) handleStoragePrune(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	kinds := make([]storage.Kind, 0, len(req.Kinds))
-	for _, k := range req.Kinds {
-		kinds = append(kinds, storage.Kind(k))
-	}
 	opts := storageOptions(req.Days, req.EmptyDays, req.BuildArtifacts, req.All)
 
-	plan, err := storage.PlanPrune(s.storageRoot(), kinds, opts)
+	var plan storage.Plan
+	var err error
+	if req.SessionID != "" {
+		// 单会话清理：范围收到一个目录，避免"清这条"顺手带走别人的备份。
+		plan, err = storage.PlanSessionPrune(s.storageRoot(), req.SessionID, opts)
+	} else {
+		kinds := make([]storage.Kind, 0, len(req.Kinds))
+		for _, k := range req.Kinds {
+			kinds = append(kinds, storage.Kind(k))
+		}
+		plan, err = storage.PlanPrune(s.storageRoot(), kinds, opts)
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -184,4 +193,54 @@ func orDefault(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// handleStorageSessions 按会话给出占用排行。
+//
+// 分类总量能回答"清哪一类"，回答不了"清谁的"——而真实场景里往往是一个在跑
+// 构建的会话独占大半（2026-12-02 实测单会话 2.1GB）。所以这里把 sessions
+// 的标题/项目/正文大小与 workspace/sessions 下的备份占用拼到一起。
+//
+// 标题来自 sessions.Scan，与「会话中心」同源；扫不出来（库被锁、记录已删）
+// 就退回空标题，界面显示会话 ID 前 8 位，不让整张表因此变空。
+func (s *Server) handleStorageSessions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
+		return
+	}
+	q := r.URL.Query()
+	opts := storageOptions(intParam(q.Get("days"), 14), intParam(q.Get("emptyDays"), 7),
+		q.Get("artifacts") == "1", q.Get("all") == "1")
+
+	root := s.storageRoot()
+	usage := storage.Sessions(root, opts)
+
+	titles := map[string]sessions.Session{}
+	scanMu.Lock()
+	idx, err := sessions.Scan(s.probe(), sessions.Options{KeepDays: 365, KeepPerProject: 50})
+	scanMu.Unlock()
+	if err == nil && idx != nil {
+		for _, sess := range idx.Sessions {
+			titles[sess.ID] = sess
+		}
+	}
+	for i := range usage {
+		if meta, ok := titles[usage[i].ID]; ok {
+			usage[i].Title = meta.Title
+			usage[i].Project = meta.ProjectRaw
+		}
+	}
+
+	limit := intParam(q.Get("limit"), 20)
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	if len(usage) > limit {
+		usage = usage[:limit]
+	}
+	scanErr := ""
+	if err != nil {
+		scanErr = err.Error()
+	}
+	writeJSON(w, map[string]any{"sessions": usage, "scanError": scanErr})
 }
