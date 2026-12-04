@@ -517,3 +517,44 @@ func TestNewKindsAndMultiSessionPrune(t *testing.T) {
 		}
 	}
 }
+
+// TestTranscriptHints 覆盖"库记录没了怎么显示标题"：
+// 优先 ai-title，其次首条用户消息里第一行有内容的文字（跳过 system-reminder 块）。
+func TestTranscriptHints(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "projects", "d-4rchive-Code-wbmux")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	withTitle := filepath.Join(dir, "aaaa.jsonl")
+	body := `{"type":"session-meta","id":"x"}
+{"type":"message","role":"user","content":[{"type":"input_text","text":"<system-reminder>\n上下文\n</system-reminder>\n审查一下这个 PR"}]}
+{"type":"ai-title","aiTitle":"审查PR"}
+`
+	if err := os.WriteFile(withTitle, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 没有 ai-title：退回首条用户消息
+	noTitle := filepath.Join(dir, "bbbb.jsonl")
+	body2 := `{"type":"message","role":"user","content":[{"type":"input_text","text":"<system-reminder>\n噪声\n</system-reminder>\n帮我清一下回收站"}]}
+`
+	if err := os.WriteFile(noTitle, []byte(body2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	hints := TranscriptHints(root, []string{"aaaa", "bbbb", "cccc"})
+	if hints["aaaa"].Title != "审查PR" {
+		t.Errorf("ai-title 应优先，得到 %q", hints["aaaa"].Title)
+	}
+	if hints["aaaa"].Project != "d-4rchive-Code-wbmux" {
+		t.Errorf("项目 slug 应带出来，得到 %q", hints["aaaa"].Project)
+	}
+	if hints["bbbb"].Title != "帮我清一下回收站" {
+		t.Errorf("无 ai-title 时应退回首条用户消息，得到 %q", hints["bbbb"].Title)
+	}
+	if _, ok := hints["cccc"]; ok {
+		t.Error("找不到的会话不该出现在结果里")
+	}
+}
