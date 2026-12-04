@@ -38,17 +38,24 @@ const (
 	KindLogs          Kind = "logs"          // logs/
 	KindTraces        Kind = "traces"        // traces/
 	KindClipboard     Kind = "clipboard"     // clipboard-images/
+	KindChangesDetail Kind = "changesDetail" // changes-detail/（每会话的改动记录）
+	KindFileHistory   Kind = "fileHistory"   // file-history/（每会话的文件历史版本）
 	KindEmptySessions Kind = "emptySessions" // 0MB 且久未动的会话目录
 )
 
 // 类别顺序固定，界面按这个顺序渲染，别用 map 遍历。
-var KindOrder = []Kind{KindBackups, KindLogs, KindTraces, KindClipboard, KindEmptySessions}
+var KindOrder = []Kind{
+	KindBackups, KindLogs, KindTraces, KindClipboard,
+	KindChangesDetail, KindFileHistory, KindEmptySessions,
+}
 
 var kindLabels = map[Kind]string{
 	KindBackups:       "改前备份（modify_backup）",
 	KindLogs:          "运行日志",
 	KindTraces:        "调试追踪",
 	KindClipboard:     "剪贴板截图",
+	KindChangesDetail: "改动明细（changes-detail）",
+	KindFileHistory:   "文件历史版本（file-history）",
 	KindEmptySessions: "空会话目录",
 }
 
@@ -227,9 +234,11 @@ func Scan(root string, opts Options) (Report, error) {
 
 	// 2) 独立目录：日志、追踪、剪贴板。
 	for kind, rel := range map[Kind]string{
-		KindLogs:      "logs",
-		KindTraces:    "traces",
-		KindClipboard: "clipboard-images",
+		KindLogs:          "logs",
+		KindTraces:        "traces",
+		KindClipboard:     "clipboard-images",
+		KindChangesDetail: "changes-detail",
+		KindFileHistory:   "file-history",
 	} {
 		c := sums[kind]
 		dir := filepath.Join(root, rel)

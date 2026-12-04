@@ -120,9 +120,11 @@ func PlanPrune(root string, kinds []Kind, opts Options) (Plan, error) {
 	}
 
 	for kind, rel := range map[Kind]string{
-		KindLogs:      "logs",
-		KindTraces:    "traces",
-		KindClipboard: "clipboard-images",
+		KindLogs:          "logs",
+		KindTraces:        "traces",
+		KindClipboard:     "clipboard-images",
+		KindChangesDetail: "changes-detail",
+		KindFileHistory:   "file-history",
 	} {
 		if !want[kind] {
 			continue

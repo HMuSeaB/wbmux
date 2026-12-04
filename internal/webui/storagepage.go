@@ -21,6 +21,7 @@ package webui
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 
 	"github.com/HMuSeaB/wbmux/internal/sessions"
 	"github.com/HMuSeaB/wbmux/internal/storage"
@@ -77,6 +78,8 @@ type pruneRequest struct {
 	All bool `json:"all"`
 	// SessionID 非空时只清这一个会话的备份（排行榜上的"清这条"）。
 	SessionID string `json:"sessionId"`
+	// SessionIDs 是项目级清理：一次清一组会话的备份。
+	SessionIDs []string `json:"sessionIds"`
 }
 
 // handleStoragePrune 预演或执行清理。GET 等价于全类别预演，方便直接打开看。
@@ -106,7 +109,9 @@ func (s *Server) handleStoragePrune(w http.ResponseWriter, r *http.Request) {
 
 	var plan storage.Plan
 	var err error
-	if req.SessionID != "" {
+	if len(req.SessionIDs) > 0 {
+		plan, err = storage.PlanSessionsPrune(s.storageRoot(), req.SessionIDs, opts)
+	} else if req.SessionID != "" {
 		// 单会话清理：范围收到一个目录，避免"清这条"顺手带走别人的备份。
 		plan, err = storage.PlanSessionPrune(s.storageRoot(), req.SessionID, opts)
 	} else {
@@ -255,4 +260,87 @@ func (s *Server) handleStorageOthers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"others": storage.Others(s.storageRoot())})
+}
+
+// handleStorageProjects 按项目聚合占用。
+//
+// 会话排行回答"哪一条"，但用户真正会动手的对象往往是"哪个仓库"——一个
+// SlateTerm 项目下挂着十几条会话，逐条清很烦。这里按项目路径归组，
+// 归一化键用 sessions.Session.Project（跨来源已统一盘符/斜杠），
+// 展示用原样路径 ProjectRaw。
+func (s *Server) handleStorageProjects(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
+		return
+	}
+	q := r.URL.Query()
+	opts := storageOptions(intParam(q.Get("days"), 14), intParam(q.Get("emptyDays"), 7),
+		q.Get("artifacts") == "1", q.Get("all") == "1")
+
+	usage := storage.Sessions(s.storageRoot(), opts)
+
+	meta := map[string]sessions.Session{}
+	scanMu.Lock()
+	idx, err := sessions.Scan(s.probe(), sessions.Options{KeepDays: 365, KeepPerProject: 50})
+	scanMu.Unlock()
+	if err == nil && idx != nil {
+		for _, sess := range idx.Sessions {
+			meta[sess.ID] = sess
+		}
+	}
+
+	type agg struct {
+		Key         string `json:"key"`
+		Project     string `json:"project"`
+		Sessions    int    `json:"sessions"`
+		Backup      int64  `json:"backupBytes"`
+		Meta        int64  `json:"metaBytes"`
+		Other       int64  `json:"otherBytes"`
+		Bytes       int64  `json:"bytes"`
+		Reclaimable int64  `json:"reclaimableBytes"`
+		// IDs 是该项目的会话 ID，界面"清这个项目"要用它下发 sessionIds。
+		IDs []string `json:"ids"`
+	}
+	groups := map[string]*agg{}
+	for _, u := range usage {
+		// 没有元数据的会话（记录已删、库被锁）统一归到一个桶里。
+		// 早先按 "unknown:<id>" 分组，结果二十行"（未知项目）"各占一行，
+		// 表看着像坏了，用户也读不出信息。
+		key, label := "unknown", "（未记录项目）"
+		if m, ok := meta[u.ID]; ok {
+			if m.Project != "" {
+				key = m.Project
+			}
+			if m.ProjectRaw != "" {
+				label = m.ProjectRaw
+			}
+		}
+
+		g := groups[key]
+		if g == nil {
+			g = &agg{Key: key, Project: label}
+			groups[key] = g
+		}
+		g.Sessions++
+		g.Backup += u.Backup
+		g.Meta += u.Meta
+		g.Other += u.Other
+		g.Bytes += u.Bytes
+		g.Reclaimable += u.Reclaimable
+		g.IDs = append(g.IDs, u.ID)
+	}
+
+	out := make([]*agg, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, g)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Bytes > out[j].Bytes })
+	if len(out) > 20 {
+		out = out[:20]
+	}
+	scanErr := ""
+	if err != nil {
+		scanErr = err.Error()
+	}
+	writeJSON(w, map[string]any{"projects": out, "scanError": scanErr})
 }

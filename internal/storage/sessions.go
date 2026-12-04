@@ -130,3 +130,21 @@ func PlanSessionPrune(root, sessionID string, opts Options) (Plan, error) {
 	})
 	return plan, nil
 }
+
+// PlanSessionsPrune 给多个会话的备份做计划（项目级清理用）。
+//
+// 与逐条清理同一套判据，只是把范围扩到一组会话——项目下十几条会话逐条点
+// 太烦，而"清这个项目"是用户真实会有的念头。仍然是备份目录，不碰正文。
+func PlanSessionsPrune(root string, ids []string, opts Options) (Plan, error) {
+	merged := Plan{Opts: opts.Fill()}
+	for _, id := range ids {
+		p, err := PlanSessionPrune(root, id, opts)
+		if err != nil {
+			return Plan{}, err
+		}
+		merged.Items = append(merged.Items, p.Items...)
+		merged.Bytes += p.Bytes
+		merged.Files += p.Files
+	}
+	return merged, nil
+}
