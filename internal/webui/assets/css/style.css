@@ -651,6 +651,12 @@
   table.stable td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   table.stable tr:hover td { background: var(--g3); }
   table.stable td.act { text-align: right; white-space: nowrap; }
+  /* 分类占比条：一眼看出各部分比例，比读五个数字快。 */
+  .sbar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; margin-top: 4px; }
+  .sbar span { display: block; height: 100%; }
+  .sbar-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--ink-3); }
+  .sbar-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+
   .sess-muted { font-size: 11px; color: var(--ink-3); }
 
   table.changes { width: 100%; border-collapse: collapse; font-size: 12px; }

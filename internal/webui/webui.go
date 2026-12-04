@@ -368,6 +368,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/storage/audit", s.guard(s.handleStorageAudit))
 	mux.HandleFunc("/api/storage/sessions", s.guard(s.handleStorageSessions))
 	mux.HandleFunc("/api/storage/others", s.guard(s.handleStorageOthers))
+	mux.HandleFunc("/api/storage/projects", s.guard(s.handleStorageProjects))
 	mux.HandleFunc("/api/storage/prune", s.guard(s.handleStoragePrune))
 	mux.HandleFunc("/api/storage/exclude", s.guard(s.handleStorageExclude))
 	// 整页路由：不走 guard（失败要回 HTML 而不是 JSON），自己校验令牌。

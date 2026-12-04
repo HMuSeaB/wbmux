@@ -36,10 +36,49 @@
     return q + (chk && chk.checked ? "&artifacts=1" : "");
   }
 
+  // 分类配色固定，别按顺序取色——否则勾一下开关整条图的颜色就换了，认不出来。
+  var storageColors = {
+    backups: "#6ea8fe", logs: "#f0b35b", traces: "#9d8df1",
+    clipboard: "#6fd3c1", changesDetail: "#e08bb0", fileHistory: "#8ecf6a",
+    emptySessions: "#8a94a6"
+  };
+
+  function renderStorageBar(rep) {
+    var box = document.getElementById("storage-bar");
+    if (!box) return;
+    clear(box);
+    var cats = (rep.categories || []).filter(function (c) { return (c.bytes || 0) > 0; });
+    var total = 0;
+    cats.forEach(function (c) { total += c.bytes; });
+    if (!total) return;
+
+    var bar = el("div", { class: "sbar" });
+    cats.forEach(function (c) {
+      var seg = el("span");
+      seg.style.width = ((c.bytes / total) * 100).toFixed(2) + "%";
+      seg.style.background = storageColors[c.key] || "#8a94a6";
+      seg.title = c.label + "：" + storageBytes(c.bytes);
+      bar.appendChild(seg);
+    });
+    box.appendChild(bar);
+
+    var legend = el("div", { class: "sbar-legend" });
+    cats.forEach(function (c) {
+      var item = el("span");
+      var dot = el("i");
+      dot.style.background = storageColors[c.key] || "#8a94a6";
+      item.appendChild(dot);
+      item.appendChild(document.createTextNode(c.label + " " + storageBytes(c.bytes)));
+      legend.appendChild(item);
+    });
+    box.appendChild(legend);
+  }
+
   function renderStorage(rep) {
     var box = document.getElementById("storage-body");
     clear(box);
     storageLast = rep;
+    renderStorageBar(rep);
 
     var table = el("table", { class: "stable" });
     var head = el("tr");
@@ -112,7 +151,83 @@
         if (note) note.textContent = "盘点失败：" + e.message;
       });
     loadStorageSessions();
+    loadStorageProjects();
     loadStorageOthers();
+  }
+
+  // loadStorageProjects 拉项目级聚合。与会话排行同源（都要扫会话库取项目路径），
+  // 只是归组方式不同，所以各自请求、互不阻塞。
+  function loadStorageProjects() {
+    var box = document.getElementById("storage-projects");
+    if (!box) return;
+    box.textContent = "正在按项目归组…";
+    api("/api/storage/projects" + storageOptsQuery())
+      .then(function (data) { renderStorageProjects(data.projects || []); })
+      .catch(function (e) { box.textContent = "项目统计失败：" + e.message; });
+  }
+
+  function renderStorageProjects(list) {
+    var box = document.getElementById("storage-projects");
+    clear(box);
+    if (!list.length) {
+      box.appendChild(el("p", { class: "hint", text: "没有可归组的会话。" }));
+      return;
+    }
+    var table = el("table", { class: "stable" });
+    var head = el("tr");
+    ["项目", "会话", "备份", "合计", "可回收", ""].forEach(function (x) { head.appendChild(el("th", { text: x })); });
+    table.appendChild(head);
+
+    list.forEach(function (p) {
+      var tr = el("tr");
+      var name = el("td");
+      name.appendChild(el("div", {
+        text: p.project || "（未知项目）",
+        style: "max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+      }));
+      tr.appendChild(name);
+      tr.appendChild(el("td", { class: "num", text: String(p.sessions || 0) }));
+      tr.appendChild(el("td", { class: "num", text: storageBytes(p.backupBytes || 0) }));
+      tr.appendChild(el("td", { class: "num", text: storageBytes(p.bytes || 0) }));
+      tr.appendChild(el("td", { class: "num", text: storageBytes(p.reclaimableBytes || 0) }));
+      var act = el("td", { class: "act" });
+      if ((p.reclaimableBytes || 0) > 0) {
+        var btn = el("button", { text: "清这个项目" });
+        btn.addEventListener("click", function () { pruneProject(p); });
+        act.appendChild(btn);
+      } else {
+        act.appendChild(el("span", { class: "sess-muted", text: "范围外" }));
+      }
+      tr.appendChild(act);
+      table.appendChild(tr);
+    });
+    box.appendChild(table);
+  }
+
+  function pruneProject(p) {
+    var name = p.project || "未知项目";
+    if (!confirm("清理项目「" + name + "」下 " + (p.sessions || 0) + " 条会话的备份：\n\n" +
+      "将回收 " + storageBytes(p.reclaimableBytes) + "\n" +
+      "只动这些会话的 modify_backup，不碰对话正文。\n全部移入回收站，可以还原。\n\n继续？")) return;
+    api("/api/storage/prune", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dryRun: false,
+        confirm: true,
+        sessionIds: p.ids || [],
+        days: storageRange().days,
+        emptyDays: 7,
+        all: storageRange().all,
+        buildArtifacts: !!(document.getElementById("chk-storage-artifacts") || {}).checked
+      })
+    })
+      .then(function (out) {
+        var r = out.result || {};
+        toast("已回收 " + storageBytes(r.trashedBytes || 0), r.failed ? "bad" : "ok");
+        loadStorage();
+      })
+      .catch(function (e) { toast("清理失败：" + e.message, "bad"); });
   }
 
   // loadStorageOthers 拉"不清理但占地方"的目录。它比分类总量慢（几十万小文件），

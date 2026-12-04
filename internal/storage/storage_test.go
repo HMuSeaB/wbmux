@@ -459,3 +459,61 @@ func TestSessionsBreakdown(t *testing.T) {
 		}
 	}
 }
+
+// TestNewKindsAndMultiSessionPrune 覆盖 2026-12-04 新增的两类：
+// changes-detail / file-history 也是"历史记录"，删了只丢回看能力，
+// 比备份的代价小；以及项目级清理（多会话）只清备份。
+func TestNewKindsAndMultiSessionPrune(t *testing.T) {
+	root := t.TempDir()
+	old := 30 * 24 * time.Hour
+	fresh := time.Hour
+
+	mkFile(t, filepath.Join(root, "changes-detail", "s1", "cd_1.json"), 700, fresh)
+	mkFile(t, filepath.Join(root, "file-history", "s1", "abc@v2"), 400, fresh)
+	mkFile(t, filepath.Join(root, "workspace", "sessions", "s1", "modify_backup", "a.go"), 900, fresh)
+	mkFile(t, filepath.Join(root, "workspace", "sessions", "s2", "modify_backup", "b.go"), 600, old)
+
+	// 默认判据：都太新
+	rep, err := Scan(root, Options{Days: 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rep.Categories {
+		if (c.Key == KindChangesDetail || c.Key == KindFileHistory) && c.Bytes == 0 {
+			t.Errorf("%s 应被统计到，得到 0 字节", c.Key)
+		}
+		if c.Key == KindChangesDetail && c.ReclaimableBytes != 0 {
+			t.Error("新文件在 14 天判据下不该算可回收")
+		}
+	}
+
+	// 全部范围：三类都可回收
+	plan, err := PlanPrune(root, []Kind{KindChangesDetail, KindFileHistory}, Options{All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Files != 2 {
+		t.Errorf("两个新类别应计划 2 个文件，得到 %d", plan.Files)
+	}
+
+	// 项目级清理：两个会话，只含 s2（旧的）；All 时两个都在
+	multi, err := PlanSessionsPrune(root, []string{"s1", "s2"}, Options{Days: 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if multi.Files != 1 {
+		t.Errorf("默认判据下应只计划 s2 的 1 个文件，得到 %d", multi.Files)
+	}
+	multiAll, err := PlanSessionsPrune(root, []string{"s1", "s2"}, Options{All: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if multiAll.Files != 2 || multiAll.Bytes != 1500 {
+		t.Errorf("All 下应 2 个文件 / 1500 字节，得到 %d / %d", multiAll.Files, multiAll.Bytes)
+	}
+	for _, it := range multiAll.Items {
+		if !strings.Contains(it.Path, "modify_backup") {
+			t.Errorf("多会话计划只该动备份，出现 %s", it.Path)
+		}
+	}
+}
