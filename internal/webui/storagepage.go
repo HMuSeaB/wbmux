@@ -200,6 +200,41 @@ func orDefault(v, def string) string {
 	return v
 }
 
+// sessionMeta 合并两个来源的会话标识：客户端库（权威）与对话文件（兜底）。
+//
+// 库里删掉记录的会话原本只显示 ID —— 一排十六进制，用户无法判断该清哪条
+// （2026-12-04 反馈）。对话正文仍在 projects/<slug>/<id>.jsonl，里面有
+// ai-title 与项目 slug，所以缺什么就从那里补什么。
+//
+// 库优先：它的标题是用户/客户端确认过的；文件里的 ai-title 只是兜底。
+func (s *Server) sessionMeta(root string, ids []string) map[string]storage.TranscriptHint {
+	out := make(map[string]storage.TranscriptHint, len(ids))
+	meta := map[string]sessions.Session{}
+	scanMu.Lock()
+	idx, err := sessions.Scan(s.probe(), sessions.Options{KeepDays: 365, KeepPerProject: 50})
+	scanMu.Unlock()
+	if err == nil && idx != nil {
+		for _, sess := range idx.Sessions {
+			meta[sess.ID] = sess
+		}
+	}
+
+	var missing []string
+	for _, id := range ids {
+		if m, ok := meta[id]; ok {
+			out[id] = storage.TranscriptHint{Title: m.Title, Project: m.ProjectRaw}
+			continue
+		}
+		missing = append(missing, id)
+	}
+
+	hints := storage.TranscriptHints(root, missing)
+	for _, id := range missing {
+		out[id] = hints[id]
+	}
+	return out
+}
+
 // handleStorageSessions 按会话给出占用排行。
 //
 // 分类总量能回答"清哪一类"，回答不了"清谁的"——而真实场景里往往是一个在跑
@@ -220,19 +255,15 @@ func (s *Server) handleStorageSessions(w http.ResponseWriter, r *http.Request) {
 	root := s.storageRoot()
 	usage := storage.Sessions(root, opts)
 
-	titles := map[string]sessions.Session{}
-	scanMu.Lock()
-	idx, err := sessions.Scan(s.probe(), sessions.Options{KeepDays: 365, KeepPerProject: 50})
-	scanMu.Unlock()
-	if err == nil && idx != nil {
-		for _, sess := range idx.Sessions {
-			titles[sess.ID] = sess
-		}
+	ids := make([]string, 0, len(usage))
+	for _, u := range usage {
+		ids = append(ids, u.ID)
 	}
+	meta := s.sessionMeta(root, ids)
 	for i := range usage {
-		if meta, ok := titles[usage[i].ID]; ok {
-			usage[i].Title = meta.Title
-			usage[i].Project = meta.ProjectRaw
+		if m, ok := meta[usage[i].ID]; ok {
+			usage[i].Title = m.Title
+			usage[i].Project = m.Project
 		}
 	}
 
@@ -243,11 +274,7 @@ func (s *Server) handleStorageSessions(w http.ResponseWriter, r *http.Request) {
 	if len(usage) > limit {
 		usage = usage[:limit]
 	}
-	scanErr := ""
-	if err != nil {
-		scanErr = err.Error()
-	}
-	writeJSON(w, map[string]any{"sessions": usage, "scanError": scanErr})
+	writeJSON(w, map[string]any{"sessions": usage})
 }
 
 // handleStorageOthers 返回"不清理但占地方"的目录占用。
@@ -278,16 +305,11 @@ func (s *Server) handleStorageProjects(w http.ResponseWriter, r *http.Request) {
 		q.Get("artifacts") == "1", q.Get("all") == "1")
 
 	usage := storage.Sessions(s.storageRoot(), opts)
-
-	meta := map[string]sessions.Session{}
-	scanMu.Lock()
-	idx, err := sessions.Scan(s.probe(), sessions.Options{KeepDays: 365, KeepPerProject: 50})
-	scanMu.Unlock()
-	if err == nil && idx != nil {
-		for _, sess := range idx.Sessions {
-			meta[sess.ID] = sess
-		}
+	ids := make([]string, 0, len(usage))
+	for _, u := range usage {
+		ids = append(ids, u.ID)
 	}
+	meta := s.sessionMeta(s.storageRoot(), ids)
 
 	type agg struct {
 		Key         string `json:"key"`
@@ -307,13 +329,9 @@ func (s *Server) handleStorageProjects(w http.ResponseWriter, r *http.Request) {
 		// 早先按 "unknown:<id>" 分组，结果二十行"（未知项目）"各占一行，
 		// 表看着像坏了，用户也读不出信息。
 		key, label := "unknown", "（未记录项目）"
-		if m, ok := meta[u.ID]; ok {
-			if m.Project != "" {
-				key = m.Project
-			}
-			if m.ProjectRaw != "" {
-				label = m.ProjectRaw
-			}
+		if m, ok := meta[u.ID]; ok && m.Project != "" {
+			key = m.Project
+			label = m.Project
 		}
 
 		g := groups[key]
@@ -338,9 +356,5 @@ func (s *Server) handleStorageProjects(w http.ResponseWriter, r *http.Request) {
 	if len(out) > 20 {
 		out = out[:20]
 	}
-	scanErr := ""
-	if err != nil {
-		scanErr = err.Error()
-	}
-	writeJSON(w, map[string]any{"projects": out, "scanError": scanErr})
+	writeJSON(w, map[string]any{"projects": out})
 }
