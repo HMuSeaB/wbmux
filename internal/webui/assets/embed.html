@@ -905,13 +905,26 @@
         }
 
         if (urgentCount > 0) {
+          // 这里曾把"最近一组的小时数"当成整句的时间窗：urgentHours 取的是
+          // 24 小时内最早那一组（4 小时），而 count/sum 统计的是全部 24 小时内
+          // 的组。于是出现"2 组 4 小时内到期 · 110 积分"，可其中一组其实在
+          // 22 小时后——文字与统计口径不一致（2026-12-06 用户发现）。
+          //
+          // 现在按窗口分档说清楚：最近的一组单独点名，其余说明在 24 小时内。
+          var nearest = urgentHours < 1
+            ? Math.round(urgentHours * 60) + " 分钟"
+            : Math.round(urgentHours) + " 小时";
+          var msg;
+          if (urgentCount === 1) {
+            msg = "⚠ " + nearest + " 后到期 · " + fmtNum(urgentSum) + " 积分将清零";
+          } else {
+            // 多组时，"最近一组 X 后" + "共 N 组 24 小时内"两句分开，不混口径。
+            msg = "⚠ 最近一组 " + nearest + " 后到期 · 24 小时内共 "
+                + urgentCount + " 组、" + fmtNum(urgentSum) + " 积分将清零";
+          }
           var warn = document.createElement("div");
           warn.className = "qwarn";
-          warn.appendChild(document.createTextNode("⚠ " + urgentCount + " 组 "));
-          var b = document.createElement("b");
-          b.textContent = (urgentHours < 1 ? Math.round(urgentHours * 60) + " 分钟" : Math.round(urgentHours) + " 小时");
-          warn.appendChild(b);
-          warn.appendChild(document.createTextNode(" 内到期 · " + fmtNum(urgentSum) + " 积分将清零"));
+          warn.textContent = msg;
           rows.appendChild(warn);
         }
         return;
