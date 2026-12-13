@@ -15,7 +15,11 @@ import (
 // v17：额度行显示 剩余/总量，不再只有百分比。
 // v21：胶囊配色从旧青绿统一到面板暖色（陶土橙 #D97757 系），
 // 与 2026-11-20/21 面板换暖色是同一决策。
-const PanelVersion = "22"
+// v23：折叠态只留胶囊，弹层连 iframe 一起移出文档。
+// v22 及以前弹层收起后仍以 display:none 的 400×600 元素留在 DOM 里，
+// 结果客户端里所有居中浮层（设置、学生验证这类 iframe 弹窗）都被
+// 推到右下角——用户看到的是"wbmux 没开也把我锁住了"。
+const PanelVersion = "23"
 
 // TagFor 返回某个 embed 地址对应的注入标记。
 //
@@ -35,6 +39,9 @@ func TagFor(embedURL string) string {
 //     2026-11-16 实测踩过这个坑；
 //   - 弹层关闭时必须是 display:none + pointer-events:none，只设透明度会留下
 //     一块"隐形玻璃板"挡住下面的编辑区；
+//   - 光 display:none 还不够：v22 以前收起的 400×600 弹层一直留在文档里，
+//     客户端自己的居中浮层被挤到右下角（2026-12-11 用户报"wbmux 没跑也锁我"）。
+//     现在收起就 pop.remove() + frame.remove()，文档里只剩一颗胶囊；
 //   - 重注入前先调用上一版的 cleanup，移除旧节点与事件监听（幂等）。
 const panelScriptTemplate = `(() => {
   const EMBED_URL = %%EMBED_JSON%%;
@@ -83,13 +90,30 @@ const panelScriptTemplate = `(() => {
   frame.src = EMBED_URL + (EMBED_URL.indexOf('?') >= 0 ? '&' : '?') + 'v=' + encodeURIComponent(VERSION);
   frame.setAttribute('allow', 'clipboard-write');
   Object.assign(frame.style, { width: '100%', height: '100%', border: '0', background: '#1F1E1D' });
-  pop.appendChild(frame);
 
+  // 弹层只在展开时进 DOM。
+  //
+  // v22 及以前是创建好就一直挂着、靠 display:none 藏起来，结果收起的
+  // 400×600 元素仍在文档里，客户端自己的居中浮层（设置、学生验证等
+  // iframe 弹窗）被挤到右下角——看起来像"wbmux 没跑也在锁屏"。
+  // 现在收起即整体移出文档：不在文档里的元素，再怎么排版也不会影响别人。
+  // 代价是每次展开重挂 iframe、面板重新加载一次（本地回环，几十毫秒）。
   let open = false;
   function setOpen(v) {
+    if (v === open) return;
     open = v;
-    pop.style.display = v ? 'block' : 'none';
-    pop.style.pointerEvents = v ? 'auto' : 'none';
+    if (v) {
+      if (!frame.parentNode) pop.appendChild(frame);
+      document.body.appendChild(pop);
+      pop.style.display = 'block';
+      pop.style.pointerEvents = 'auto';
+    } else {
+      pop.style.display = 'none';
+      pop.style.pointerEvents = 'none';
+      pop.remove();
+      // 折叠态绝不能留下 iframe：它在文档里就会占位、抢焦点。
+      if (frame.parentNode) frame.remove();
+    }
     badge.style.borderColor = v ? '#D97757' : 'rgba(217,119,87,0.35)';
   }
   function onDocClick(ev) {
@@ -126,28 +150,27 @@ const panelScriptTemplate = `(() => {
   };
 
   document.body.appendChild(badge);
-  document.body.appendChild(pop);
+  // 初始就是折叠态：只挂胶囊，弹层（含 iframe）不进文档。
   window.__wbmuxPanelVersion = TAG;
   return { ok: true, badgeMounted: !!document.getElementById('wbmux-panel-badge') };
 })()`
 
-// Inject 把面板推入页面。幂等：重复调用会用新脚本替换旧实例。
-func Inject(c *Client, embedURL string, timeout time.Duration) (bool, error) {
-	embedJSON, err := json.Marshal(embedURL)
-	if err != nil {
-		return false, err
-	}
-	tagJSON, err := json.Marshal(TagFor(embedURL))
-	if err != nil {
-		return false, err
-	}
+// renderPanelScript 把嵌入地址、注入标记与版本号填进挂载脚本。
+//
+// 单独拆出来是为了能测：占位符漏替换会让整段脚本在页面里语法错误，
+// 而 CDP 那边只会报一句"注入脚本执行出错"，看不出是哪一处。
+func renderPanelScript(embedURL, tag string) string {
+	embedJSON, _ := json.Marshal(embedURL)
+	tagJSON, _ := json.Marshal(tag)
+	versionJSON, _ := json.Marshal(PanelVersion)
 	script := strings.ReplaceAll(panelScriptTemplate, "%%EMBED_JSON%%", string(embedJSON))
 	script = strings.ReplaceAll(script, "%%TAG_JSON%%", string(tagJSON))
-	versionJSON, err := json.Marshal(PanelVersion)
-	if err != nil {
-		return false, err
-	}
-	script = strings.ReplaceAll(script, "%%VERSION_JSON%%", string(versionJSON))
+	return strings.ReplaceAll(script, "%%VERSION_JSON%%", string(versionJSON))
+}
+
+// Inject 把面板推入页面。幂等：重复调用会用新脚本替换旧实例。
+func Inject(c *Client, embedURL string, timeout time.Duration) (bool, error) {
+	script := renderPanelScript(embedURL, TagFor(embedURL))
 
 	raw, err := c.Evaluate(script, timeout)
 	if err != nil {
