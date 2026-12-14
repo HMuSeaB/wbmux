@@ -153,6 +153,7 @@
     loadStorageSessions();
     loadStorageProjects();
     loadStorageOthers();
+    loadSandbox();
   }
 
   // loadStorageProjects 拉项目级聚合。与会话排行同源（都要扫会话库取项目路径），
@@ -425,6 +426,106 @@
       .catch(function (e) { toast("改排除规则失败：" + e.message, "bad"); });
   }
 
+  // ---- 命令审计日志（logs/sandbox）----
+  //
+  // 为什么单独一块、不并进上面的分类表：它的判据是"整天离今天多远"，执行是
+  // 永久删除。混进同一个"清理"按钮列里，用户会默认它也进回收站——而这一类
+  // 恰恰不能进（会在 C 盘再占一份）。语义不同就别共用一列按钮。
+  function renderSandbox(rep) {
+    var box = document.getElementById("sandbox-body");
+    if (!box) return;
+    clear(box);
+    var days = rep.days || [];
+    if (!days.length) {
+      box.appendChild(el("p", { class: "hint", text: "没有天目录，无需处理。" }));
+      return;
+    }
+
+    var table = el("table", { class: "tbl" });
+    var head = el("thead");
+    var hr = el("tr");
+    ["日期", "大小", "文件数", "状态"].forEach(function (t) {
+      hr.appendChild(el("th", { text: t }));
+    });
+    head.appendChild(hr);
+    table.appendChild(head);
+
+    var body = el("tbody");
+    days.forEach(function (d) {
+      var tr = el("tr");
+      tr.appendChild(el("td", { text: d.day }));
+      tr.appendChild(el("td", { class: "num", text: storageBytes(d.bytes) }));
+      tr.appendChild(el("td", { class: "num", text: String(d.files || 0) }));
+      var label = d.inUse
+        ? (d.day === rep.today ? "在用（今天，不清理）" : "不清理（非日期目录）")
+        : (d.reclaimable ? "可回收" : "保留期内");
+      tr.appendChild(el("td", { text: label, style: d.reclaimable ? "" : "opacity:.55" }));
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    box.appendChild(table);
+
+    box.appendChild(el("p", {
+      class: "hint",
+      style: "margin-top:10px",
+      text: "合计 " + storageBytes(rep.totalBytes || 0) + " / " + (rep.totalFiles || 0) + " 个文件，按 " +
+        (rep.retainDays || 7) + " 天可回收 " + storageBytes(rep.reclaimableBytes || 0) +
+        (rep.biggestBytes ? "；最大单文件 " + storageBytes(rep.biggestBytes) + "（这一类没有单文件上限）" : "") + "。"
+    }));
+  }
+
+  function loadSandbox() {
+    var note = document.getElementById("sandbox-note");
+    if (note) note.textContent = "正在盘点…";
+    api("/api/storage/sandbox")
+      .then(function (rep) {
+        if (note) note.textContent = "";
+        renderSandbox(rep);
+        var btn = document.getElementById("btn-sandbox-prune");
+        if (btn) btn.disabled = !(rep.reclaimableBytes > 0);
+      })
+      .catch(function (e) {
+        if (note) note.textContent = "盘点失败：" + e.message;
+      });
+  }
+
+  // pruneSandbox 先要一次预演，把"要删哪几天"摆到确认框里。
+  // 用户看不到清单就点确认，等于把永久删除变成一个盲操作。
+  function pruneSandbox() {
+    api("/api/storage/sandbox/prune", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dryRun: true })
+    })
+      .then(function (pre) {
+        var plan = pre.plan || {};
+        var items = plan.items || [];
+        if (!items.length) {
+          toast("没有到期的天目录", "ok");
+          return null;
+        }
+        var names = items.map(function (it) {
+          return String(it.path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+        }).join("、");
+        if (!confirm("清理命令审计日志：\n\n" + names + "\n共 " + storageBytes(plan.bytes || 0) +
+          "\n\n这一类默认永久删除（不进回收站），删了无法恢复。\n今天那一天的目录不在计划里。\n\n继续？")) {
+          return null;
+        }
+        return api("/api/storage/sandbox/prune", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dryRun: false, confirm: true })
+        }).then(function (out) {
+          var r = out.result || {};
+          var msg = "已删除 " + (r.trashed || 0) + " 个天目录 / " + storageBytes(r.trashedBytes || 0);
+          if (r.failed) msg += "，" + r.failed + " 个失败（可能被占用）";
+          toast(msg, r.failed ? "bad" : "ok");
+          loadSandbox();
+        });
+      })
+      .catch(function (e) { toast("清理失败：" + e.message, "bad"); });
+  }
+
   document.getElementById("btn-storage-scan").addEventListener("click", loadStorage);
   document.getElementById("chk-storage-artifacts").addEventListener("change", loadStorage);
   document.getElementById("storage-range").addEventListener("change", loadStorage);
@@ -434,3 +535,4 @@
   document.getElementById("btn-storage-exclude-remove").addEventListener("click", function () {
     storageExclude("remove", "撤销我们加过的排除规则");
   });
+  document.getElementById("btn-sandbox-prune").addEventListener("click", pruneSandbox);

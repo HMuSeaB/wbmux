@@ -57,6 +57,8 @@ func dispatch(args []string) error {
 		return cmdCheckin(rest)
 	case "sessions", "sess":
 		return cmdSessions(rest)
+	case "storage", "st":
+		return cmdStorage(rest)
 	case "inject":
 		return cmdInject(rest)
 	case "shortcut":
@@ -138,6 +140,7 @@ func printHelp(u *ui) {
   migrate          把一侧的会话/技能/记忆搬到另一侧
   inject           把嵌入式面板注入正在运行的 WorkBuddy（客户端需带调试端口启动）
   checkin          查签到状态；「checkin claim」领今天的积分
+  storage sandbox  盘点/清理命令审计日志（logs/sandbox，默认永久删除）
   config           查看或修改设置
   version          打印版本
   help             打印本帮助

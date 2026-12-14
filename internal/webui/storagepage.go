@@ -200,6 +200,88 @@ func orDefault(v, def string) string {
 	return v
 }
 
+// sandboxPruneRequest 是沙箱审计日志的清理请求体。
+//
+// 与 pruneRequest 分开：这里的执行是**永久删除**（默认），所以 Trash 必须
+// 显式给 true 才走回收站。审计日志进回收站会在 C 盘再占一份同样体积，
+// 用户实测回收站因此涨到 8GB——默认值必须选"不占第二份"的那边。
+type sandboxPruneRequest struct {
+	DryRun     bool `json:"dryRun"`
+	Confirm    bool `json:"confirm"`
+	RetainDays int  `json:"retainDays"`
+	Trash      bool `json:"trash"`
+}
+
+// handleStorageSandbox 盘点沙箱审计日志（按天目录）。
+//
+// 只读，且不缓存：一天几百个文件，比整库扫描便宜得多，界面切进来就能算。
+func (s *Server) handleStorageSandbox(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
+		return
+	}
+	retain := intParam(r.URL.Query().Get("retainDays"), storage.SandboxRetentionDays)
+	writeJSON(w, storage.ScanSandbox(s.storageRoot(), retain))
+}
+
+// handleStorageSandboxPrune 预演或执行沙箱日志清理。
+//
+// 今天那一天永远不进计划（storage.ScanSandbox 里就排除了），所以这里不需要
+// 再做一次日期判断；需要防的是"用户以为清理会进回收站"——返回里带 mode 字段
+// 明确告诉前端这次是 permanent 还是 trash。
+func (s *Server) handleStorageSandboxPrune(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET 或 POST")
+		return
+	}
+
+	req := sandboxPruneRequest{RetainDays: storage.SandboxRetentionDays}
+	if r.Method == http.MethodPost {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, "请求体不是合法 JSON："+err.Error())
+			return
+		}
+	} else {
+		req.DryRun = true
+	}
+	if req.RetainDays <= 0 {
+		req.RetainDays = storage.SandboxRetentionDays
+	}
+
+	plan, err := storage.PlanSandboxPrune(s.storageRoot(), req.RetainDays)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "计算清理计划失败："+err.Error())
+		return
+	}
+	mode := "permanent"
+	if req.Trash {
+		mode = "trash"
+	}
+
+	if req.DryRun || !req.Confirm {
+		writeJSON(w, map[string]any{
+			"executed": false,
+			"mode":     mode,
+			"plan":     plan,
+		})
+		return
+	}
+
+	var res storage.Result
+	if req.Trash {
+		// 目录项走逐条：SHFileOperation 对目录与文件的处理方式不同。
+		res = storage.Execute(plan, sessions.MoveToTrash)
+	} else {
+		res = storage.Execute(plan, storage.RemoveAll)
+	}
+	writeJSON(w, map[string]any{
+		"executed": true,
+		"mode":     mode,
+		"plan":     plan,
+		"result":   res,
+	})
+}
+
 // sessionMeta 合并两个来源的会话标识：客户端库（权威）与对话文件（兜底）。
 //
 // 库里删掉记录的会话原本只显示 ID —— 一排十六进制，用户无法判断该清哪条

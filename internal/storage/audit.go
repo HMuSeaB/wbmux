@@ -35,7 +35,8 @@ type Kind string
 
 const (
 	KindBackups       Kind = "backups"       // modify_backup
-	KindLogs          Kind = "logs"          // logs/
+	KindLogs          Kind = "logs"          // logs/（不含 sandbox 子目录）
+	KindSandboxLogs   Kind = "sandboxLogs"   // logs/sandbox/<YYYYMMDD>/（命令审计日志）
 	KindTraces        Kind = "traces"        // traces/
 	KindClipboard     Kind = "clipboard"     // clipboard-images/
 	KindChangesDetail Kind = "changesDetail" // changes-detail/（每会话的改动记录）
@@ -45,13 +46,14 @@ const (
 
 // 类别顺序固定，界面按这个顺序渲染，别用 map 遍历。
 var KindOrder = []Kind{
-	KindBackups, KindLogs, KindTraces, KindClipboard,
+	KindBackups, KindLogs, KindSandboxLogs, KindTraces, KindClipboard,
 	KindChangesDetail, KindFileHistory, KindEmptySessions,
 }
 
 var kindLabels = map[Kind]string{
 	KindBackups:       "改前备份（modify_backup）",
 	KindLogs:          "运行日志",
+	KindSandboxLogs:   "沙箱审计日志",
 	KindTraces:        "调试追踪",
 	KindClipboard:     "剪贴板截图",
 	KindChangesDetail: "改动明细（changes-detail）",
@@ -232,7 +234,7 @@ func Scan(root string, opts Options) (Report, error) {
 		}
 	}
 
-	// 2) 独立目录：日志、追踪、剪贴板。
+	// 2) 独立目录：日志（不含 sandbox）、追踪、剪贴板。
 	for kind, rel := range map[Kind]string{
 		KindLogs:          "logs",
 		KindTraces:        "traces",
@@ -243,7 +245,15 @@ func Scan(root string, opts Options) (Report, error) {
 		c := sums[kind]
 		dir := filepath.Join(root, rel)
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				// logs/sandbox 单独成类：按天目录判定，判据不同。这里跳过，
+				// 否则同一批文件会被两个类别各算一遍，总占用凭空翻倍。
+				if kind == KindLogs && strings.EqualFold(d.Name(), "sandbox") {
+					return fs.SkipDir
+				}
 				return nil
 			}
 			info, err := d.Info()
@@ -258,6 +268,16 @@ func Scan(root string, opts Options) (Report, error) {
 			}
 			return nil
 		})
+	}
+
+	// 3) 沙箱审计日志：按天目录统计，可回收判据是"整天都够旧"，不看单文件 mtime。
+	sb := ScanSandbox(root, SandboxRetentionDays)
+	{
+		c := sums[KindSandboxLogs]
+		c.Bytes = sb.TotalBytes
+		c.Files = sb.TotalFiles
+		c.ReclaimableBytes = sb.ReclaimableBytes
+		c.ReclaimableFiles = sb.ReclaimableFiles
 	}
 
 	for _, k := range KindOrder {

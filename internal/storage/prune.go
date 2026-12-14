@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -130,7 +131,15 @@ func PlanPrune(root string, kinds []Kind, opts Options) (Plan, error) {
 			continue
 		}
 		_ = filepath.WalkDir(filepath.Join(root, rel), func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				// 与 Scan 同一条约定：sandbox 走自己的按天判据，
+				// 尤其"清全部(All)"时绝不能顺手把今天正在写的日志带走。
+				if kind == KindLogs && strings.EqualFold(d.Name(), "sandbox") {
+					return fs.SkipDir
+				}
 				return nil
 			}
 			info, err := d.Info()
@@ -140,6 +149,16 @@ func PlanPrune(root string, kinds []Kind, opts Options) (Plan, error) {
 			plan.add(Item{Path: p, Kind: kind, Bytes: info.Size(), Files: 1})
 			return nil
 		})
+	}
+
+	if want[KindSandboxLogs] {
+		sbPlan, err := PlanSandboxPrune(root, SandboxRetentionDays)
+		if err != nil {
+			return Plan{}, err
+		}
+		for _, it := range sbPlan.Items {
+			plan.add(it)
+		}
 	}
 
 	if want[KindEmptySessions] {

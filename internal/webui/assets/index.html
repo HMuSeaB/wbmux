@@ -1124,6 +1124,21 @@
     <div id="storage-body" style="margin-top:10px"></div>
   </section>
   <section>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-trash"/></svg>命令审计日志（logs/sandbox）</h2>
+    <p class="sub">
+      每行一条命令决策，带着完整 argv 与路径。<strong>单文件没有上限</strong>（实测可到 74MB），
+      重的一天能写 140MB+。按天目录整块回收，<strong>今天那一天永不清理</strong>——客户端正在往里写。
+      <br>
+      <span class="desc">这一类默认<strong>永久删除</strong>：它们是审计痕迹，恢复价值为零，进回收站会在 C 盘再占一份同样体积。
+      保留期 7 天，与客户端自身的滚动一致；判据是"这一天离今天多久"，不看单文件 mtime。</span>
+    </p>
+    <div class="row" style="margin-top:14px">
+      <button id="btn-sandbox-prune">清理到期的天目录</button>
+      <span class="hint" id="sandbox-note" style="margin:0"></span>
+    </div>
+    <div id="sandbox-body" style="margin-top:10px"></div>
+  </section>
+  <section>
     <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-layers"/></svg>会话占用排行</h2>
     <p class="sub">
       分类合计能回答"清哪一类"，回答不了"清谁的"。实际占空间的往往是某几个在跑构建的会话——

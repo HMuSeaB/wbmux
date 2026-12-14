@@ -371,6 +371,10 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/storage/projects", s.guard(s.handleStorageProjects))
 	mux.HandleFunc("/api/storage/prune", s.guard(s.handleStoragePrune))
 	mux.HandleFunc("/api/storage/exclude", s.guard(s.handleStorageExclude))
+	// 沙箱审计日志：logs/sandbox/<YYYYMMDD>。单独两个入口而不是塞进 audit/prune——
+	// 它的判据是"整天"、执行是永久删除，与上面"逐文件进回收站"的语义不同。
+	mux.HandleFunc("/api/storage/sandbox", s.guard(s.handleStorageSandbox))
+	mux.HandleFunc("/api/storage/sandbox/prune", s.guard(s.handleStorageSandboxPrune))
 	// 整页路由：不走 guard（失败要回 HTML 而不是 JSON），自己校验令牌。
 	mux.HandleFunc("/session", s.handleSessionView)
 	mux.HandleFunc("/api/recycle/scan", s.guard(s.handleRecycleScan))
