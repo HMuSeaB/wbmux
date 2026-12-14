@@ -351,6 +351,10 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/open-folder", s.guard(s.handleOpenFolder))
 	mux.HandleFunc("/api/open-url", s.guard(s.handleOpenURL))
 	mux.HandleFunc("/api/update/apply", s.guard(s.handleUpdateApply))
+	// 安装包解包与版本对比：只读客户端安装目录，解包产物进缓存目录。
+	mux.HandleFunc("/api/update/inspect", s.guard(s.handleUpdateInspect))
+	mux.HandleFunc("/api/update/diff", s.guard(s.handleUpdateDiff))
+	mux.HandleFunc("/api/update/unpack", s.guard(s.handleUpdateUnpack))
 	mux.HandleFunc("/api/gateway/stats", s.guard(s.handleGatewayStats))
 	mux.HandleFunc("/api/gateway/clear", s.guard(s.handleGatewayClear))
 	mux.HandleFunc("/api/gateway/export", s.guard(s.handleGatewayExport))

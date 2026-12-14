@@ -51,7 +51,8 @@ function readAsarHeader(asarPath) {
 /** 展开文件表：路径、大小、偏移、是否 unpacked、SHA256（有就带上，diff 靠它） */
 function flatten(asarPath) {
   const { header, headerSize } = readAsarHeader(asarPath);
-  const dataStart = 16 + headerSize;
+  // 数据区起点按 4 字节对齐：实测 16+headerSize 不是 4 的倍数，要补齐
+  const dataStart = (16 + headerSize + 3) & ~3;
   const files = [];
   const walk = (node, prefix) => {
     for (const [name, v] of Object.entries(node.files || {})) {

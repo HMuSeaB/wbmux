@@ -1213,3 +1213,180 @@
       toast("领取失败：" + e.message, "bad");
     }).then(function () { checkinBusy(false); });
   }
+
+  // ---- 安装包解包与版本对比 ----
+  //
+  // 为什么放面板而不是让人敲命令：这件事的使用节奏是「每次官方更新后想知道
+  // 改了什么」，属于低频但强时效的核对。放在这里，点两下就有结论；
+  // 命令行的 tools/wb-unpack.mjs 保留给批量/脚本场景，两者共用同一套语义。
+
+  function updateBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+    if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+    return n + " B";
+  }
+
+  // updatePathDir 从「包路径」推「所在目录」：扫描是按目录来的，
+  // 但用户手里往往只有一个文件名，别逼他再删一遍。
+  function updatePathDir(p) {
+    var s = String(p || "").trim();
+    if (!s) return "";
+    if (/[\\/]$/.test(s)) return s;
+    if (/\.(exe|asar)$/i.test(s)) return s.replace(/[\\/][^\\/]+$/, "");
+    return s;
+  }
+
+  function renderUpdateInspect(d) {
+    var instEl = document.getElementById("update-inspect-installed");
+    if (instEl) {
+      var i = d.installed || {};
+      instEl.textContent = i.error
+        ? "已装版本读取失败：" + i.error
+        : "已装 " + (i.version || "未知版本") + " · app.asar " + updateBytes(i.bytes) + " / " + (i.files || 0) + " 文件" +
+          (i.versionDirs && i.versionDirs.length ? " · 组件 " + i.versionDirs.join("、") : "");
+    }
+
+    var box = document.getElementById("update-inspect-candidates");
+    if (!box) return;
+    clear(box);
+    var list = d.candidates || [];
+    if (!list.length) {
+      box.appendChild(el("div", {
+        style: "font-size:11.5px;color:var(--ink-3)",
+        text: "目录 " + (d.dir || "") + " 里没有安装包或 asar；填一个完整路径再点扫描。"
+      }));
+    } else {
+      list.slice(0, 8).forEach(function (c) {
+        var row = el("div", {
+          style: "display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 10px;background:rgba(255,255,255,0.02);border:1px solid rgba(255,255,255,0.06);border-radius:6px;margin-top:6px;font-size:11.5px;cursor:pointer",
+          title: c.path
+        }, [
+          el("span", { style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", text: c.name }),
+          el("span", { style: "flex:none;color:var(--ink-3)", text: (c.kind === "asar" ? "asar" : "安装包") + " · " + updateBytes(c.size) })
+        ]);
+        row.addEventListener("click", function () {
+          var input = document.getElementById("ipt-update-pkg");
+          if (input) input.value = c.path;
+        });
+        box.appendChild(row);
+      });
+    }
+    if (d.sevenZip === false) {
+      box.appendChild(el("div", {
+        style: "font-size:11px;color:var(--ink-3);margin-top:6px",
+        text: "本机没找到 7-Zip：现成的 app.asar 可以直接对比，但 .exe 安装包解不开。"
+      }));
+    }
+  }
+
+  function updateInspectLoad() {
+    var input = document.getElementById("ipt-update-pkg");
+    var dir = input && input.value.trim() ? updatePathDir(input.value) : "";
+    var note = document.getElementById("update-inspect-note");
+    if (note) note.textContent = "正在扫描…";
+    api("/api/update/inspect" + (dir ? "?dir=" + encodeURIComponent(dir) : ""))
+      .then(function (d) {
+        if (note) note.textContent = "";
+        renderUpdateInspect(d);
+      })
+      .catch(function (e) {
+        if (note) note.textContent = "扫描失败：" + e.message;
+      });
+  }
+
+  // renderUpdateDiff 把 diff 画成三段清单。
+  // 只列 TOP N 但把完整计数写在标题上——「新增 3691 个」本身就是要传达的信息，
+  // 列表只是给人找证据用的。
+  function renderUpdateDiff(diff) {
+    var box = document.getElementById("update-inspect-result");
+    if (!box) return;
+    clear(box);
+    var oldV = (diff.old && diff.old.versionDirs) || [];
+    var newV = (diff.new && diff.new.versionDirs) || [];
+    box.appendChild(el("div", {
+      style: "font-size:12px;color:var(--ink-2);line-height:1.7",
+      text: "旧：" + (diff.old.files || 0) + " 文件 / " + updateBytes(diff.old.bytes) +
+        "　→　新：" + (diff.new.files || 0) + " 文件 / " + updateBytes(diff.new.bytes)
+    }));
+    box.appendChild(el("div", {
+      style: "font-size:12px;margin-top:4px",
+      text: "组件：" + (oldV.join("、") || "—") + "　→　" + (newV.join("、") || "—")
+    }));
+    box.appendChild(el("div", {
+      style: "font-size:12px;margin-top:6px;color:var(--ink-2)",
+      text: "新增 " + diff.addedCount + " 个 / 删除 " + diff.removedCount + " 个 / 变更 " + diff.changedCount + " 个"
+    }));
+
+    var sec = function (title, rows, fmt) {
+      if (!rows || !rows.length) return;
+      box.appendChild(el("div", { style: "margin-top:10px;font-size:11.5px;font-weight:600;color:var(--ink-2)", text: title }));
+      rows.forEach(function (r) {
+        box.appendChild(el("div", {
+          style: "display:flex;justify-content:space-between;gap:10px;font-size:11px;color:var(--ink-3);padding:2px 0",
+          title: r.path
+        }, [
+          el("span", { style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", text: r.path }),
+          el("span", { style: "flex:none", text: fmt(r) })
+        ]));
+      });
+    };
+    sec("新增（按体积）", diff.added, function (r) { return updateBytes(r.size); });
+    sec("删除（按体积）", diff.removed, function (r) { return updateBytes(r.size); });
+    sec("变更（按体积）", diff.changed, function (r) { return updateBytes(r.oldSize) + " → " + updateBytes(r.newSize); });
+  }
+
+  function updateUnpackAndDiff() {
+    var input = document.getElementById("ipt-update-pkg");
+    var p = input ? input.value.trim() : "";
+    var note = document.getElementById("update-inspect-note");
+    if (!p) {
+      if (note) note.textContent = "先在输入框里填安装包或 app.asar 的完整路径。";
+      return;
+    }
+
+    var doDiff = function (newAsar) {
+      if (note) note.textContent = "正在对比两个版本的文件表…";
+      return api("/api/update/diff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newAsar: newAsar })
+      }).then(function (r) {
+        if (note) note.textContent = "";
+        renderUpdateDiff(r.diff);
+        toast("对比完成", "ok");
+      });
+    };
+
+    if (/\.asar$/i.test(p)) {
+      return doDiff(p).catch(function (e) {
+        if (note) note.textContent = "对比失败：" + e.message;
+        toast("对比失败：" + e.message, "bad");
+      });
+    }
+
+    if (note) note.textContent = "正在解包（几亿字节，可能需要 1–2 分钟）…";
+    return api("/api/update/unpack", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: p })
+    }).then(function (r) {
+      if (r.warnings && r.warnings.length) {
+        toast("解包有 " + r.warnings.length + " 条警告（多为另一架构的预编译件）", "warn");
+      }
+      return doDiff(r.asar);
+    }).catch(function (e) {
+      if (note) note.textContent = "解包失败：" + e.message;
+      toast("解包失败：" + e.message, "bad");
+    });
+  }
+
+  (function bindUpdateInspect() {
+    var b1 = document.getElementById("btn-update-inspect");
+    if (b1) b1.addEventListener("click", updateInspectLoad);
+    var b2 = document.getElementById("btn-update-unpack");
+    if (b2) b2.addEventListener("click", updateUnpackAndDiff);
+    // 页面里已经有这张卡时顺手取一次已装版本，省得用户先点一下才知道现状
+    if (document.getElementById("sec-update-inspect")) updateInspectLoad();
+  })();

@@ -657,6 +657,33 @@
     </div>
   </section>
 
+  <section id="sec-update-inspect">
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-box"/></svg>安装包解包与版本对比</h2>
+    <p class="sub" style="margin-top:0">
+      官方更新说明在站点上是 SPA，静态抓不到；唯一可信的是安装包本身。这里直接读 asar 头部
+      （每个文件自带 SHA256），<strong>不解开二十万个文件也能秒出差异</strong>：
+      新增 / 删除 / 变更，外加沙箱内核与 CLI 的版本目录。
+      <br>
+      <span class="desc">解包依赖 7-Zip（桌面包是 NSIS 里套 7z）；产物落在缓存目录，删了不影响客户端；全程不写客户端安装目录一个字节。</span>
+    </p>
+    <div class="card" style="padding:16px 20px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.02);border-radius:10px">
+      <div id="update-inspect-installed" style="font-size:12px;color:var(--ink-2);line-height:1.6">正在读取已装版本…</div>
+      <div class="client-path-group" style="margin-top:10px">
+        <svg class="ico-sm" style="color:var(--ink-3);flex:none;opacity:0.75" aria-hidden="true"><use href="#i-folder"/></svg>
+        <input type="text" id="ipt-update-pkg" placeholder="安装包路径或 app.asar，例如 D:\4rchive\_wbpkg\WorkBuddy-5.9.3.exe" autocomplete="off" spellcheck="false">
+        <button id="btn-update-inspect" class="btn-save" title="扫描该路径所在目录里的安装包与 asar">
+          <svg class="ico-sm" style="width:13px;height:13px" aria-hidden="true"><use href="#i-scan"/></svg>扫描目录
+        </button>
+        <button id="btn-update-unpack" class="btn-save" title="解包（需要 7-Zip）并与已装版本对比">
+          <svg class="ico-sm" style="width:13px;height:13px" aria-hidden="true"><use href="#i-box"/></svg>解包并对比
+        </button>
+      </div>
+      <div id="update-inspect-candidates" style="margin-top:10px"></div>
+      <div id="update-inspect-note" style="margin-top:8px"></div>
+      <div id="update-inspect-result" style="margin-top:10px"></div>
+    </div>
+  </section>
+
   <section id="preview-sec" hidden>
     <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-scan"/></svg>将要做的改动</h2>
     <div id="preview-body"></div>
