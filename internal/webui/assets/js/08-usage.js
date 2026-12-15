@@ -1385,16 +1385,17 @@
     return days;
   }
 
-  // freeUntil 把到期日渲染成"还剩 N 天"或"今天最后一天"。
+  // freeUntil 把官方公告的到期日渲染成提醒文案。
   //
-  // 为什么值得专门渲染：这几个免费模型是按活动批次换的（2026-10-16 实测
-  // step-5-preview 只剩 10 天，另外两个到 11-01）。只写"免费至 10-26"
-  // 要用户自己心算还剩几天——而"还剩 3 天"和"还剩 30 天"是完全不同的决策
-  // 信息（前者该考虑换模型了）。所以把剩余天数直接算出来。
+  // 重要：这里**只做展示**，不参与"模型还算不算免费"的判定——那个判据
+  // 只有官方接口的 freeNow（活动 enabled 且折扣因子为 0）本身。2026-12-15
+  // 实测过：validUntil 写着当天零点、日期已经过了一点点，官方白天仍显示
+  // Free now、倍率仍 x0.00。拿本地时钟判死会让模型「忽然没了」。所以
+  // 过了公告日也照常显示"可用"，只把公告日期降级成提示。
   function freeUntil(iso) {
     var d = daysLeft(iso);
-    if (d === null) return "免费至 " + shortDate(iso);
-    if (d < 0) return "已到期（" + shortDate(iso) + "）";
+    if (d === null) return "公告至 " + shortDate(iso);
+    if (d < 0) return "公告 " + shortDate(iso) + " 到期 · 官方仍免费";
     if (d === 0) return "今天最后一天";
     if (d === 1) return "明天到期";
     return shortDate(iso) + " 到期 · 还剩 " + d + " 天";
@@ -2031,7 +2032,9 @@
       el("span", { class: "kpi-unit", text: "全天免费" })
     ]);
     var promoKpiFoot = el("div", { class: "kpi-foot" }, [
-      el("span", { text: minDays !== null ? ("⏳ 最近模型剩余 " + minDays + " 天到期") : "支持 DeepSeek / Hy4 等模型" })
+      el("span", { text: minDays !== null
+        ? (minDays >= 0 ? ("⏳ 公告最近 " + minDays + " 天后到期（以官方实际为准）") : "公告日已过 · 以官方实际为准")
+        : "支持 DeepSeek / Hy4 等模型" })
     ]);
     kpiBar.appendChild(el("div", { class: "kpi-card" }, [promoKpiTitle, promoKpiVal, promoKpiFoot]));
 

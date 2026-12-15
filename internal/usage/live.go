@@ -785,6 +785,7 @@ type livePromoRaw struct {
 	ModelIDs []string `json:"modelIds"`
 	Priority int      `json:"priority"`
 	Schedule struct {
+		Timezone   string `json:"timezone"`
 		ValidFrom  string `json:"validFrom"`
 		ValidUntil string `json:"validUntil"`
 	} `json:"schedule"`
@@ -813,23 +814,24 @@ func promosOf(raw []livePromoRaw) []LivePromo {
 }
 
 // applyFreeNow 给被"折扣因子为 0 且已启用"的活动覆盖的模型打上 FreeNow。
-// 时间窗只在能解析时校验，解析不了的活动按仍有效处理——宁可多显示
-// 一个"免费"标签，也不把还在期的活动静默吞掉。
+//
+// 只认 enabled 与 factor==0——**不看 validFrom / validUntil**。
+//
+// 2026-12-15 的教训：活动里写着 validUntil "2026-12-15T00:00:00+08:00"，
+// 代码按「零点一到就到期」把它判失效，于是当天把 deepseek-v4.1-flash 从
+// 「国际免费」里摘掉了；可官方自己在 15 日白天仍显示 Free now、模型倍率
+// 也还是 x0.00。更深一层的教训是**活动时间只是官方给的提醒/展示文案**：
+// 官方随时可能续期、提前下线、或活动配置晚于时间下发，拿本地时钟去决定
+// 模型能不能用，就是在替官方做它没做的决定——用户以为模型丢了，只剩
+// 付费的 0.11x 条目。所以这里不再用时间做判据：只要活动还是 enabled、
+// 折扣因子还是 0，就标 FreeNow；活动真下线了，官方会 disabled/改 factor，
+// 那一刻自然失效。
+//
+// 时间字段仍原样留在 Promos 里给界面展示「至 X 日」，但那只是提醒。
 func applyFreeNow(models []LiveModel, promos []livePromoRaw) {
-	now := time.Now()
 	for _, p := range promos {
 		if !p.Enabled || p.Discount.Factor != 0 {
 			continue
-		}
-		if p.Schedule.ValidUntil != "" {
-			if until, err := time.Parse(time.RFC3339, p.Schedule.ValidUntil); err == nil && until.Before(now) {
-				continue
-			}
-		}
-		if p.Schedule.ValidFrom != "" {
-			if from, err := time.Parse(time.RFC3339, p.Schedule.ValidFrom); err == nil && from.After(now) {
-				continue
-			}
 		}
 		for i := range models {
 			for _, id := range p.ModelIDs {
