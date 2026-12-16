@@ -571,3 +571,294 @@
   if (btnCCExport) btnCCExport.addEventListener("click", showCCSwitchExportModal);
   var btnCCImport = document.getElementById("btn-ccswitch-import");
   if (btnCCImport) btnCCImport.addEventListener("click", showCCSwitchImportModal);
+
+  // ---------- 所有账号模型 → 主账号桌面端 ----------
+  // 账号池里非主账号（其他国内账号 / 国际版账号）的可用模型，用复选框勾选后
+  // 保存到配置并注入国内客户端 models.json（wbmux-acct- 前缀），由代理按账号凭据路由。
+  var acctModelsData = null;
+  var acctModelsBusy = false;
+  var acctSelections = {};
+  var acctSavedSelections = {};
+
+  function acctKey(side, id) { return side + ":" + id; }
+
+  function snapshotAcctSelections(data) {
+    acctSelections = {};
+    acctSavedSelections = {};
+    ((data && data.accounts) || []).forEach(function (a) {
+      var key = acctKey(a.side, a.id);
+      var sel = (a.selected || []).slice();
+      acctSelections[key] = sel;
+      acctSavedSelections[key] = sel.slice();
+    });
+  }
+
+  function acctSelDirty(a, b) {
+    var x = (a || []).slice().sort();
+    var y = (b || []).slice().sort();
+    if (x.length !== y.length) return true;
+    for (var i = 0; i < x.length; i++) {
+      if (x[i] !== y[i]) return true;
+    }
+    return false;
+  }
+
+  function acctSelectionDirty() {
+    var keys = Object.keys(acctSavedSelections);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (acctSelDirty(acctSelections[k], acctSavedSelections[k])) return true;
+    }
+    return false;
+  }
+
+  function syncAcctInjectButton() {
+    var btn = document.getElementById("btn-acct-models-inject");
+    if (btn) btn.disabled = acctModelsBusy || !acctModelsData || !acctSelectionDirty();
+  }
+
+  function loadAccountModels(force) {
+    var box = document.getElementById("acct-models-body");
+    if (!box) return;
+    if (acctModelsBusy) return;
+    acctModelsBusy = true;
+    var noteEl = document.getElementById("acct-models-note");
+    if (noteEl) noteEl.textContent = force ? "正在刷新账号模型清单…" : "";
+    if (!acctModelsData || force) {
+      clear(box);
+      box.appendChild(el("div", { class: "hint" }, [
+        el("span", { class: "spinner" }), "正在读取账号池模型清单…"
+      ]));
+    }
+    api("/api/accounts/models" + (force ? "?refresh=1" : ""))
+      .then(function (data) {
+        acctModelsData = data || { accounts: [] };
+        snapshotAcctSelections(acctModelsData);
+        if (noteEl) noteEl.textContent = force ? "账号模型清单已刷新" : "";
+        renderAccountModels(acctModelsData);
+      })
+      .catch(function (e) {
+        clear(box);
+        box.appendChild(el("div", { class: "note bad", text: "读取账号模型清单失败：" + e.message }));
+      })
+      .then(function () { acctModelsBusy = false; syncAcctInjectButton(); });
+  }
+
+  function renderAccountModels(data) {
+    var box = document.getElementById("acct-models-body");
+    if (!box) return;
+    clear(box);
+    var list = (data && data.accounts) || [];
+    if (!list.length) {
+      box.appendChild(el("div", { class: "hint",
+        text: "账号池为空。点上方「＋ 添加国内账号 / ＋ 添加国际账号」添加新账号（不抢占当前主账号），添加后这里会出现可勾选的模型；也可在「概览与额度」页的账号卡片里操作。" }));
+      return;
+    }
+    list.forEach(function (a) {
+      var isCN = a.side === "cn";
+      var key = acctKey(a.side, a.id);
+      var name = a.nickname || a.uid || a.id;
+      var card = el("div", { class: "card", style: "padding:12px 14px;margin-bottom:10px" });
+      var countEl = el("span", { class: "hint", style: "margin:0;font-size:11px",
+        text: "已勾选 " + ((acctSelections[key] || []).length) + " 个" });
+      card.appendChild(el("div", {
+        style: "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px"
+      }, [
+        el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" }, [
+          el("span", { style: "font-weight:600;font-size:13px;color:var(--ink-1)", text: name }),
+          el("span", { class: "pill ghost", style: "font-size:10.5px", text: isCN ? "国内版" : "国际版" }),
+          a.isMain ? el("span", { class: "pill ok", style: "font-size:10.5px", text: "当前主账号" }) : null
+        ]),
+        countEl
+      ]));
+
+      if (!a.ok) {
+        card.appendChild(el("div", { class: "note warn",
+          text: "拉取该账号模型清单失败：" + (a.err || "凭据不可用或网络异常") + "。已保存的勾选仍会保留，可稍后刷新重试。" }));
+        if ((acctSelections[key] || []).length) {
+          card.appendChild(el("div", { class: "hint", style: "margin-top:6px",
+            text: "已保存勾选：" + acctSelections[key].join("、") }));
+        }
+        box.appendChild(card);
+        return;
+      }
+      var models = a.models || [];
+      if (!models.length) {
+        card.appendChild(el("div", { class: "hint", style: "margin:0", text: "该账号暂无可注入的文本模型。" }));
+        box.appendChild(card);
+        return;
+      }
+      var grid = el("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px" });
+      models.forEach(function (m) {
+        var mid = m.id;
+        var selected = (acctSelections[key] || []).indexOf(mid) >= 0;
+        var cb = el("input", { type: "checkbox", style: "margin:0" });
+        cb.checked = selected;
+        if (m.locked) cb.disabled = true;
+        cb.addEventListener("change", function () {
+          var arr = (acctSelections[key] || []).slice();
+          var idx = arr.indexOf(mid);
+          if (cb.checked && idx < 0) arr.push(mid);
+          if (!cb.checked && idx >= 0) arr.splice(idx, 1);
+          acctSelections[key] = arr;
+          countEl.textContent = "已勾选 " + arr.length + " 个";
+          syncAcctInjectButton();
+        });
+        var labelKids = [
+          cb,
+          el("span", { style: "font-size:12px;color:var(--ink-1);word-break:break-all",
+            text: (m.name || mid) + (m.name && m.name !== mid ? " (" + mid + ")" : "") })
+        ];
+        if (m.freeNow) {
+          labelKids.push(el("span", { class: "pill ok", style: "font-size:10px;padding:1px 5px", text: "限免" }));
+        } else if (m.rate && Number(m.rate) > 0) {
+          labelKids.push(el("span", { class: "pill ghost", style: "font-size:10px;padding:1px 5px",
+            text: Number(m.rate).toFixed(2) + "x" }));
+        }
+        if (m.locked) {
+          labelKids.push(el("span", { class: "pill warn", style: "font-size:10px;padding:1px 5px",
+            text: m.tierBadge || "需更高档位" }));
+        }
+        grid.appendChild(el("label", {
+          style: "display:flex;align-items:center;gap:6px;padding:5px 7px;border:1px solid var(--g5);border-radius:var(--r-sm);cursor:pointer"
+        }, labelKids));
+      });
+      card.appendChild(grid);
+      box.appendChild(card);
+    });
+    syncAcctInjectButton();
+  }
+
+  function injectAccountModels() {
+    if (acctModelsBusy || !acctModelsData) return;
+    var list = acctModelsData.accounts || [];
+    var jobs = [];
+    list.forEach(function (a) {
+      var key = acctKey(a.side, a.id);
+      var sel = acctSelections[key] || [];
+      var saved = acctSavedSelections[key] || [];
+      if (!acctSelDirty(sel, saved)) return;
+      jobs.push({ side: a.side, id: a.id, selected: sel.slice(), key: key, name: a.nickname || a.uid || a.id });
+    });
+    if (!jobs.length) {
+      toast("勾选没有变化", "ok");
+      return;
+    }
+    acctModelsBusy = true;
+    syncAcctInjectButton();
+    var noteEl = document.getElementById("acct-models-note");
+    if (noteEl) noteEl.textContent = "正在保存勾选并注入…";
+    var lastNote = "";
+    var errors = [];
+
+    function next(i) {
+      if (i >= jobs.length) {
+        acctModelsBusy = false;
+        syncAcctInjectButton();
+        renderAccountModels(acctModelsData);
+        if (errors.length) {
+          toast("部分账号注入失败：" + errors.join("；"), "bad");
+          if (noteEl) noteEl.textContent = "注入完成但有失败：" + errors.join("；");
+        } else {
+          toast(lastNote || "已保存勾选并注入", "ok");
+          if (noteEl) noteEl.textContent = lastNote || "已保存勾选并注入";
+        }
+        return;
+      }
+      var j = jobs[i];
+      api("/api/accounts/model-selection", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ side: j.side, id: j.id, selected: j.selected })
+      }).then(function (res) {
+        if (res.syncErr) {
+          errors.push(j.name + " 同步失败：" + res.syncErr);
+        } else {
+          acctSavedSelections[j.key] = j.selected.slice();
+          if (res.note) lastNote = res.note;
+        }
+        next(i + 1);
+      }).catch(function (e) {
+        errors.push(j.name + "：" + e.message);
+        next(i + 1);
+      });
+    }
+    next(0);
+  }
+
+  var btnAcctModelsAddCn = document.getElementById("btn-acct-models-add-cn");
+  if (btnAcctModelsAddCn) {
+    btnAcctModelsAddCn.addEventListener("click", function () {
+      showTokenImportModal("cn", false, function () { loadAccountModels(true); });
+    });
+  }
+  var btnAcctModelsAddIntl = document.getElementById("btn-acct-models-add-intl");
+  if (btnAcctModelsAddIntl) {
+    btnAcctModelsAddIntl.addEventListener("click", function () {
+      showTokenImportModal("intl", false, function () { loadAccountModels(true); });
+    });
+  }
+  var btnAcctModelsRefresh = document.getElementById("btn-acct-models-refresh");
+  if (btnAcctModelsRefresh) {
+    btnAcctModelsRefresh.addEventListener("click", function () { loadAccountModels(true); });
+  }
+  function injectFreeAccountModels() {
+    if (acctModelsBusy) return;
+    var freeAccountCount = 0;
+    if (acctModelsData) {
+      ((acctModelsData.accounts) || []).forEach(function (a) {
+        if (a.side === "intl" && a.ok) freeAccountCount++;
+      });
+    }
+    if (acctModelsData && freeAccountCount === 0) {
+      toast("当前账号池里没有可读取的国际版账号，请先添加国际账号", "bad");
+      return;
+    }
+    // 已有非限免手选勾选会被覆盖：事先列出并确认。
+    var warns = [];
+    if (acctModelsData) {
+      ((acctModelsData.accounts) || []).forEach(function (a) {
+        if (a.side !== "intl" || !a.ok) return;
+        var key = acctKey(a.side, a.id);
+        var freeSet = {};
+        (a.models || []).forEach(function (m) { if (m.freeNow && !m.locked) freeSet[m.id] = true; });
+        var kept = (acctSelections[key] || []).filter(function (id) { return !freeSet[id]; });
+        if (kept.length) warns.push((a.nickname || a.uid || a.id) + "：" + kept.length + " 个非限免勾选");
+      });
+    }
+    if (warns.length && !confirm("将用各国际账号当前的限免模型覆盖原有勾选：\n" + warns.join("\n") + "\n\n确定继续？")) return;
+
+    acctModelsBusy = true;
+    var btn = document.getElementById("btn-acct-models-inject-free");
+    if (btn) btn.disabled = true;
+    var noteEl = document.getElementById("acct-models-note");
+    if (noteEl) noteEl.textContent = "正在读取各国际账号限免模型并注入…";
+    api("/api/accounts/inject-free-models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ side: "intl" })
+    }).then(function (res) {
+      var msg = res.note || "已注入国际账号限免模型";
+      toast(msg, res.syncErr ? "bad" : "ok");
+      if (noteEl) noteEl.textContent = msg;
+      acctModelsBusy = false;
+      // 服务端已保存勾选；重新拉取清单，让复选框与最新勾选保持一致。
+      loadAccountModels(false);
+    }).catch(function (e) {
+      acctModelsBusy = false;
+      if (noteEl) noteEl.textContent = "一键注入失败：" + e.message;
+      toast("一键注入失败：" + e.message, "bad");
+    }).then(function () {
+      if (btn) btn.disabled = false;
+      syncAcctInjectButton();
+    });
+  }
+
+  var btnAcctModelsInjectFree = document.getElementById("btn-acct-models-inject-free");
+  if (btnAcctModelsInjectFree) {
+    btnAcctModelsInjectFree.addEventListener("click", injectFreeAccountModels);
+  }
+  var btnAcctModelsInject = document.getElementById("btn-acct-models-inject");
+  if (btnAcctModelsInject) {
+    btnAcctModelsInject.addEventListener("click", injectAccountModels);
+  }

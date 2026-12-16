@@ -186,7 +186,16 @@ func (r statusRaw) toStatus() Status {
 
 // Query 查一次签到状态。只读、可重复调用。
 func Query(d Deps, id variant.ID) (Status, error) {
-	env, err := post(d, id, "/v2/billing/meter/checkin-activity-status")
+	return queryWithCred(d, id, nil)
+}
+
+// QueryWithCred 用指定账号凭据查询签到状态（多账号场景：不依赖当前活跃凭据）。
+func QueryWithCred(d Deps, id variant.ID, cred credential.Credential) (Status, error) {
+	return queryWithCred(d, id, &cred)
+}
+
+func queryWithCred(d Deps, id variant.ID, override *credential.Credential) (Status, error) {
+	env, err := post(d, id, "/v2/billing/meter/checkin-activity-status", override)
 	if err != nil {
 		return Status{}, err
 	}
@@ -205,13 +214,22 @@ func Query(d Deps, id variant.ID) (Status, error) {
 //
 // 已签过不算失败，见 Result.AlreadyCheckedIn。
 func Claim(d Deps, id variant.ID) (Result, error) {
-	env, err := post(d, id, "/v2/billing/meter/daily-checkin")
+	return claimWithCred(d, id, nil)
+}
+
+// ClaimWithCred 用指定账号凭据领取今日积分（幂等）。
+func ClaimWithCred(d Deps, id variant.ID, cred credential.Credential) (Result, error) {
+	return claimWithCred(d, id, &cred)
+}
+
+func claimWithCred(d Deps, id variant.ID, override *credential.Credential) (Result, error) {
+	env, err := post(d, id, "/v2/billing/meter/daily-checkin", override)
 	if err != nil {
 		// "今天已签到"会以业务错误的形式回来，在这里翻译掉——
 		// 对使用者来说它不是错误。
 		var biz *BizError
 		if asBizError(err, &biz) && biz.Code == alreadyCheckedInCode {
-			return attachStatus(d, id, Result{AlreadyCheckedIn: true, Message: biz.Message}), nil
+			return attachStatusWith(d, id, Result{AlreadyCheckedIn: true, Message: biz.Message}, override), nil
 		}
 		return Result{}, err
 	}
@@ -232,7 +250,7 @@ func Claim(d Deps, id variant.ID) (Result, error) {
 		return Result{}, fmt.Errorf("领取回话里既没有 credit 也不是空（接口可能变了）：%s", summarize(env.Data))
 	}
 
-	return attachStatus(d, id, res), nil
+	return attachStatusWith(d, id, res, override), nil
 }
 
 // AutoResult 是一次自动领取的结果。
@@ -275,7 +293,7 @@ type AutoResult struct {
 //     此时盲发领取请求要么白跑、要么把真实的错误信息淹没在"领取失败"里。
 //     宁可什么都不做，把状态显示清楚。
 func AutoClaim(d Deps, id variant.ID) (AutoResult, error) {
-	st, err := Query(d, id)
+	st, err := queryWithCred(d, id, nil)
 	if err != nil {
 		// 查不到状态**不是错误**：没登录、断网、后端抖动都会走到这里。
 		// 如实回报"没查成"，让界面显示出来，而不是抛错让它以为功能坏了。
@@ -299,7 +317,7 @@ func AutoClaim(d Deps, id variant.ID) (AutoResult, error) {
 
 	// 到这儿才是真的该领。中间任何一步出错都如实报出来——这是唯一会改
 	// 账号状态的分支，失败了不该被吞掉。
-	claimed, err := Claim(d, id)
+	claimed, err := claimWithCred(d, id, nil)
 	if err != nil {
 		return AutoResult{Status: &st}, err
 	}
@@ -326,7 +344,11 @@ func itoa(n int) string { return strconv.Itoa(n) }
 // "已签过"这条分支同样要补：对使用者最有用的信息恰恰是"现在连签几天了"，
 // 而那只能从状态接口拿。查不到不影响"领到了 / 已签过"这个结论。
 func attachStatus(d Deps, id variant.ID, res Result) Result {
-	if st, err := Query(d, id); err == nil {
+	return attachStatusWith(d, id, res, nil)
+}
+
+func attachStatusWith(d Deps, id variant.ID, res Result, override *credential.Credential) Result {
+	if st, err := queryWithCred(d, id, override); err == nil {
 		res.Status = &st
 	}
 	return res
@@ -388,14 +410,19 @@ func asBizError(err error, target **BizError) bool {
 //
 // 请求体是空的：实测（2026-09-29）两个接口都不需要任何参数，
 // 带 `{}` 反而与已验证的形态不一致。
-func post(d Deps, id variant.ID, path string) (envelope, error) {
+func post(d Deps, id variant.ID, path string, override *credential.Credential) (envelope, error) {
 	endpoint, err := d.endpoint(id)
 	if err != nil {
 		return envelope{}, err
 	}
-	cred, err := d.cred(d.probe(), id)
-	if err != nil {
-		return envelope{}, err
+	var cred credential.Credential
+	if override != nil {
+		cred = *override
+	} else {
+		cred, err = d.cred(d.probe(), id)
+		if err != nil {
+			return envelope{}, err
+		}
 	}
 	if cred.Token == "" {
 		return envelope{}, fmt.Errorf("凭据里没有可用的令牌")

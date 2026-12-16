@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,25 +38,51 @@ func (s *Server) domesticEndpoint() string {
 	return "https://copilot.tencent.com"
 }
 
-// handleGrowthStreak 读取国际端当前账号的成长中心连续活跃打卡与阶梯积分状态。
+// handleGrowthStreak 读取国际端账号的成长中心连续活跃打卡与阶梯积分状态。
+// 默认读当前活跃国际账号；可用 ?id=<账号ID或UID> 指定账号池里的某个国际账号。
 func (s *Server) handleGrowthStreak(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
 		return
 	}
 	p := s.probe()
-	c, err := s.intlCred(p)
-	if err != nil || c.Token == "" {
-		writeErr(w, http.StatusNotFound, "未配置国际版账号凭证")
+	cred, err := s.intlCredForID(r.Context(), p, strings.TrimSpace(r.URL.Query().Get("id")))
+	if err != nil {
+		if errors.Is(err, ErrNoIntlCred) {
+			writeErr(w, http.StatusNotFound, "未配置国际版账号凭证")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	client := growth.NewClient(s.upstreamBase())
-	streak, err := client.FetchStreak(credential.Credential{Token: c.Token, UID: c.UID})
+	streak, err := client.FetchStreak(cred)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "读取成长中心状态失败: "+err.Error())
 		return
 	}
 	writeJSON(w, streak)
+}
+
+// intlCredForID 解析国际侧凭据：id 为空走原有活跃账号通道；指定 id 时从国际
+// 账号池取出该账号并顺带做临期刷新。
+func (s *Server) intlCredForID(ctx context.Context, p *variant.Probe, id string) (credential.Credential, error) {
+	if id == "" {
+		c, err := s.intlCred(p)
+		if err != nil || c.Token == "" {
+			return credential.Credential{}, ErrNoIntlCred
+		}
+		return credential.Credential{Token: c.Token, UID: c.UID}, nil
+	}
+	acc, err := credential.FindAccount(p, variant.Intl, id)
+	if err != nil {
+		return credential.Credential{}, err
+	}
+	fresh, err := s.intlAccountCredential(ctx, *acc)
+	if err != nil {
+		return credential.Credential{}, err
+	}
+	return credential.CredentialOfAccount(fresh), nil
 }
 
 // handleGrowthRedeem 兑换国际端连续活跃里程碑阶梯积分奖励（如 14d / 28d）。
@@ -66,6 +93,8 @@ func (s *Server) handleGrowthRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Tier string `json:"tier"`
+		ID   string `json:"id"`
+		Side string `json:"side"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Tier == "" {
 		writeErr(w, http.StatusBadRequest, "请求缺少 tier 参数")
@@ -73,14 +102,18 @@ func (s *Server) handleGrowthRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := s.probe()
-	c, err := s.intlCred(p)
-	if err != nil || c.Token == "" {
-		writeErr(w, http.StatusNotFound, "未配置国际版账号凭证")
+	cred, err := s.intlCredForID(r.Context(), p, strings.TrimSpace(req.ID))
+	if err != nil {
+		if errors.Is(err, ErrNoIntlCred) {
+			writeErr(w, http.StatusNotFound, "未配置国际版账号凭证")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	client := growth.NewClient(s.upstreamBase())
-	granted, err := client.RedeemTier(credential.Credential{Token: c.Token, UID: c.UID}, req.Tier)
+	granted, err := client.RedeemTier(cred, req.Tier)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -96,6 +129,7 @@ func (s *Server) handleGrowthRedeem(w http.ResponseWriter, r *http.Request) {
 		"ok":      true,
 		"tier":    req.Tier,
 		"granted": granted,
+		"id":      strings.TrimSpace(req.ID),
 	})
 }
 
@@ -225,9 +259,8 @@ func (s *Server) handleGrowthDomesticTasks(w http.ResponseWriter, r *http.Reques
 	}
 
 	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证，请先在官方客户端登录或导入凭据")
+	cred, ok := s.domesticCredForRequest(w, r, p, strings.TrimSpace(r.URL.Query().Get("id")))
+	if !ok {
 		return
 	}
 
@@ -288,8 +321,8 @@ func (s *Server) handleGrowthDomesticCompensation(w http.ResponseWriter, r *http
 		return
 	}
 	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
+	cred, cerr := s.domesticCredForID(r.Context(), p, strings.TrimSpace(r.URL.Query().Get("id")))
+	if cerr != nil || cred.Token == "" {
 		writeJSON(w, map[string]any{"hasPending": false})
 		return
 	}
@@ -317,6 +350,7 @@ func (s *Server) handleGrowthDomesticRun(w http.ResponseWriter, r *http.Request)
 		TaskCode      string `json:"task_code"`
 		Code          string `json:"code"`
 		TaskCodeCamel string `json:"taskCode"`
+		ID            string `json:"id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求解析失败")
@@ -335,9 +369,8 @@ func (s *Server) handleGrowthDomesticRun(w http.ResponseWriter, r *http.Request)
 	}
 
 	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证")
+	cred, ok := s.domesticCredForRequest(w, r, p, req.ID)
+	if !ok {
 		return
 	}
 
@@ -369,6 +402,7 @@ func (s *Server) handleGrowthDomesticClaim(w http.ResponseWriter, r *http.Reques
 		TaskCode      string `json:"task_code"`
 		Code          string `json:"code"`
 		TaskCodeCamel string `json:"taskCode"`
+		ID            string `json:"id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求解析失败")
@@ -387,9 +421,8 @@ func (s *Server) handleGrowthDomesticClaim(w http.ResponseWriter, r *http.Reques
 	}
 
 	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证")
+	cred, ok := s.domesticCredForRequest(w, r, p, req.ID)
+	if !ok {
 		return
 	}
 
@@ -425,10 +458,14 @@ func (s *Server) handleGrowthDomesticClaimAll(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	id, perr := decodeOptionalAccountID(r)
+	if perr != nil {
+		writeErr(w, http.StatusBadRequest, "请求体无法解析")
+		return
+	}
 	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证")
+	cred, ok := s.domesticCredForRequest(w, r, p, id)
+	if !ok {
 		return
 	}
 
@@ -457,10 +494,14 @@ func (s *Server) handleGrowthDomesticSweep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	id, perr := decodeOptionalAccountID(r)
+	if perr != nil {
+		writeErr(w, http.StatusBadRequest, "请求体无法解析")
+		return
+	}
 	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证")
+	cred, ok := s.domesticCredForRequest(w, r, p, id)
+	if !ok {
 		return
 	}
 
@@ -489,10 +530,14 @@ func (s *Server) handleGrowthDomesticCompensationClaim(w http.ResponseWriter, r 
 		return
 	}
 
+	id, perr := decodeOptionalAccountID(r)
+	if perr != nil {
+		writeErr(w, http.StatusBadRequest, "请求体无法解析")
+		return
+	}
 	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证")
+	cred, ok := s.domesticCredForRequest(w, r, p, id)
+	if !ok {
 		return
 	}
 
@@ -522,9 +567,8 @@ func (s *Server) handleGrowthDomesticBuddy(w http.ResponseWriter, r *http.Reques
 	}
 
 	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证")
+	cred, ok := s.domesticCredForRequest(w, r, p, strings.TrimSpace(r.URL.Query().Get("id")))
+	if !ok {
 		return
 	}
 
@@ -552,19 +596,18 @@ func (s *Server) handleGrowthDomesticBuddyOpen(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证")
-		return
-	}
-
 	var req struct {
-		Count int `json:"count"`
+		Count int    `json:"count"`
+		ID    string `json:"id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	if req.Count <= 0 {
 		req.Count = 1
+	}
+	p := s.probe()
+	cred, ok := s.domesticCredForRequest(w, r, p, req.ID)
+	if !ok {
+		return
 	}
 
 	client := growth.NewClient(s.domesticEndpoint())
@@ -599,20 +642,20 @@ func (s *Server) handleGrowthDomesticBuddyTravel(w http.ResponseWriter, r *http.
 		return
 	}
 
-	p := s.probe()
-	cred, err := s.domesticCred(p)
-	if err != nil || cred.Token == "" {
-		writeErr(w, http.StatusNotFound, "未检测到国内侧有效凭证")
-		return
-	}
-
 	var req struct {
 		Action     string `json:"action"` // auto, depart, claim
 		LocationID int    `json:"location_id"`
+		ID         string `json:"id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	if req.Action == "" {
 		req.Action = "auto"
+	}
+
+	p := s.probe()
+	cred, ok := s.domesticCredForRequest(w, r, p, req.ID)
+	if !ok {
+		return
 	}
 
 	client := growth.NewClient(s.domesticEndpoint())

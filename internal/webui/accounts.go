@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/HMuSeaB/wbmux/internal/config"
 	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/usage"
 	"github.com/HMuSeaB/wbmux/internal/variant"
@@ -57,6 +58,7 @@ func (s *Server) handleAccountSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	usage.InvalidateLiveCache(side)
+	s.clearAccountLiveCache(side, "")
 	s.note(ProxyLogEntry{
 		Level: "info",
 		Text:  fmt.Sprintf("已切换至账号：%s (%s)", acc.Nickname, acc.UID),
@@ -90,6 +92,19 @@ func (s *Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	usage.InvalidateLiveCache(side)
+	s.clearAccountLiveCache(side, "")
+	// 账号被删除后，其勾选的模型配置一并清理，避免残留孤儿注入。
+	id := strings.TrimSpace(req.ID)
+	key := accountCacheKey(side, id)
+	if cfg, err := config.Load(); err == nil {
+		if _, ok := cfg.AccountModelSelections[key]; ok {
+			_ = s.updateConfig(func(c *config.Config) error {
+				delete(c.AccountModelSelections, key)
+				return nil
+			})
+			_, _, _ = s.syncInto()
+		}
+	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -117,6 +132,7 @@ func (s *Server) handleAccountRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	usage.InvalidateLiveCache(side)
+	s.clearAccountLiveCache(side, strings.TrimSpace(req.ID))
 	s.note(ProxyLogEntry{
 		Level: "info",
 		Text:  fmt.Sprintf("已成功刷新并保鲜账号：%s (%s)", acc.Nickname, acc.UID),
@@ -128,21 +144,49 @@ func (s *Server) handleAccountRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAuthStart 发起官方原生拟真登录授权流程。
+// 可选请求体 {"side":"cn"|"intl","activate":true|false}：默认国际版并激活；
+// activate=false 只把新账号纳管到多账号池，不抢占当前主账号。
 func (s *Server) handleAuthStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
 		return
 	}
+	var req struct {
+		Side     string `json:"side"`
+		Activate *bool  `json:"activate"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil && err != io.EOF {
+			writeErr(w, http.StatusBadRequest, "请求体无法解析")
+			return
+		}
+	}
+	side := variant.Intl
+	switch strings.ToLower(strings.TrimSpace(req.Side)) {
+	case "", "intl":
+		side = variant.Intl
+	case "cn":
+		side = variant.CN
+	default:
+		writeErr(w, http.StatusBadRequest, "side 必须是 cn 或 intl")
+		return
+	}
+	activate := true
+	if req.Activate != nil {
+		activate = *req.Activate
+	}
 	mgr := credential.GetDefaultFlowManager(s.probe())
-	flow, err := mgr.StartLoginFlow(r.Context())
+	flow, err := mgr.StartLoginFlowFor(r.Context(), side, activate)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, map[string]any{
-		"ok":      true,
-		"state":   flow.State,
-		"authUrl": flow.AuthURL,
+		"ok":       true,
+		"state":    flow.State,
+		"authUrl":  flow.AuthURL,
+		"side":     string(side),
+		"activate": activate,
 	})
 }
 
@@ -160,11 +204,27 @@ func (s *Server) handleAuthPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.Status == "success" {
-		usage.InvalidateLiveCache(variant.Intl)
-		s.note(ProxyLogEntry{
-			Level: "info",
-			Text:  fmt.Sprintf("官方拟真授权成功，已纳管并激活账号：%s (%s)", res.Nickname, res.UID),
-		})
+		side := variant.Intl
+		activated := true
+		if res.Account != nil {
+			if parsed, perr := variant.Parse(res.Account.Side); perr == nil {
+				side = parsed
+			}
+			activated = res.Account.Active
+		}
+		usage.InvalidateLiveCache(side)
+		s.clearAccountLiveCache(side, "")
+		if activated {
+			s.note(ProxyLogEntry{
+				Level: "info",
+				Text:  fmt.Sprintf("官方拟真授权成功，已纳管并激活账号：%s (%s)", res.Nickname, res.UID),
+			})
+		} else {
+			s.note(ProxyLogEntry{
+				Level: "info",
+				Text:  fmt.Sprintf("官方拟真授权成功，已纳管到多账号池（当前主账号不变）：%s (%s)", res.Nickname, res.UID),
+			})
+		}
 	}
 	writeJSON(w, res)
 }

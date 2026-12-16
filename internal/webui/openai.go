@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/config"
+	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/custommodels"
 	"github.com/HMuSeaB/wbmux/internal/modelradar"
 	"github.com/HMuSeaB/wbmux/internal/models"
@@ -84,6 +85,109 @@ type upstreamRoute struct {
 	Model string
 	// TargetVariant 记录目标官方后端（variant.CN 或 variant.Intl，默认 Intl）。
 	TargetVariant variant.ID
+	// AccountRoute 为真表示命中 wbmux-acct- 前缀：用“其他账号”的凭据路由。
+	AccountRoute bool
+	// AccountSide / AccountID 指定账号路由命中的账号（AccountRoute 为真时有效）。
+	AccountSide variant.ID
+	AccountID   string
+}
+
+// resolveAccountRoute 解析 "wbmux-acct-<side>-<accountID>-<modelID>" 条目。
+//
+// accountID 与 modelID 都可能自带连字符（例如 acc_ + 带连字符的 UID），
+// 因此不能简单按 "-" 切分：这里拿账号池里已知的账号 ID 做最长前缀匹配。
+func (s *Server) resolveAccountRoute(clientModel string) (upstreamRoute, bool) {
+	m := clientModel
+	for strings.HasPrefix(m, customLocalPrefix) {
+		m = strings.TrimPrefix(m, customLocalPrefix)
+	}
+	m = strings.TrimSpace(m)
+	if !strings.HasPrefix(m, custommodels.IDPrefixAccount) {
+		return upstreamRoute{}, false
+	}
+	rest := strings.TrimPrefix(m, custommodels.IDPrefixAccount)
+	sideStr, tail, ok := strings.Cut(rest, "-")
+	if !ok || strings.TrimSpace(tail) == "" {
+		return upstreamRoute{
+			Label:         "账号路由（条目格式无效）",
+			AccountRoute:  true,
+			TargetVariant: variant.Intl,
+		}, true
+	}
+	var side variant.ID
+	switch strings.ToLower(strings.TrimSpace(sideStr)) {
+	case string(variant.CN):
+		side = variant.CN
+	case string(variant.Intl):
+		side = variant.Intl
+	default:
+		return upstreamRoute{
+			Label:         "账号路由（档位无效：" + sideStr + "）",
+			AccountRoute:  true,
+			TargetVariant: variant.Intl,
+		}, true
+	}
+
+	match := func(sd variant.ID) (credential.Account, string, bool) {
+		accounts, err := credential.ListAccounts(s.probe(), sd)
+		if err != nil {
+			return credential.Account{}, "", false
+		}
+		bestIdx, bestLen := -1, -1
+		for i := range accounts {
+			id := accounts[i].ID
+			if id == "" {
+				continue
+			}
+			if strings.HasPrefix(tail, id+"-") && len(id) > bestLen {
+				bestIdx, bestLen = i, len(id)
+			}
+		}
+		if bestIdx < 0 {
+			return credential.Account{}, "", false
+		}
+		modelID := strings.TrimSpace(tail[bestLen+1:])
+		if modelID == "" {
+			return credential.Account{}, "", false
+		}
+		return accounts[bestIdx], modelID, true
+	}
+
+	acc, modelID, found := match(side)
+	if !found {
+		other := variant.Intl
+		if side == variant.Intl {
+			other = variant.CN
+		}
+		if a2, m2, ok2 := match(other); ok2 {
+			acc, modelID, found = a2, m2, true
+			side = other
+		}
+	}
+	if !found {
+		return upstreamRoute{
+			Label:         "账号路由（未找到账号）",
+			Model:         strings.TrimSpace(tail),
+			AccountRoute:  true,
+			AccountSide:   side,
+			TargetVariant: side,
+		}, true
+	}
+
+	label := "账号路由"
+	if name := strings.TrimSpace(acc.Nickname); name != "" {
+		label += "(" + name + ")"
+	} else if uid := strings.TrimSpace(acc.UID); uid != "" {
+		label += "(" + uid + ")"
+	}
+	return upstreamRoute{
+		Label:         label,
+		Model:         modelID,
+		TargetVariant: side,
+		AccountRoute:  true,
+		AccountSide:   side,
+		AccountID:     acc.ID,
+	}, true
 }
 
 // resolveRoute 把客户端发来的 model 解析成一条路由。
@@ -593,6 +697,11 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	// 用户自备的 OpenAI 兼容端点（BYOK 卡片）。两者共用后面整条转发路径，
 	// 差别只有端点、凭据头与模型名。
 	route := resolveRoute(up.Model, s.providers())
+	// 其他账号模型路由条目（wbmux-acct-<side>-<accountID>-<modelID>）：
+	// 需要读账号池做最长前缀匹配，单独解析后覆盖默认路由。
+	if ar, ok := s.resolveAccountRoute(up.Model); ok {
+		route = ar
+	}
 	up.Body["model"] = route.Model
 
 	// 先记"收到"，再转发：这样卡在上游的请求在界面上也看得见
@@ -609,8 +718,55 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	// 自备提供方只用卡片里的 key。
 	headers := map[string]string{}
 	if route.Provider == nil {
-		// 内置官方后端：按 TargetVariant 自动分流国内端与国际端
-		if route.TargetVariant == variant.CN {
+		if route.AccountRoute {
+			// 其他账号模型路由：使用该账号自己的凭据，发往其所属后端。
+			if route.AccountID == "" {
+				msg := "账号路由失败：" + route.Label + "（注入条目对应的账号可能已被删除，请重新勾选并注入）"
+				s.note(ProxyLogEntry{Level: "bad", Model: route.Model, Tools: up.Tools,
+					Text: "拒绝请求：" + msg})
+				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
+				return
+			}
+			acc, ferr := credential.FindAccount(s.probe(), route.AccountSide, route.AccountID)
+			if ferr != nil || acc == nil {
+				errText := "账号不存在"
+				if ferr != nil {
+					errText = ferr.Error()
+				}
+				msg := "账号路由失败：读取账号凭据失败：" + compactError(errText)
+				s.note(ProxyLogEntry{Level: "bad", Model: route.Model, Tools: up.Tools,
+					Text: "拒绝请求：" + msg})
+				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
+				return
+			}
+			// 若 AccessToken 即将过期（2 分钟内）且配有 RefreshToken，先无感刷新。
+			// 刷新失败不阻塞：旧 Token 可能仍然有效，真 401 时管道还会再刷新重试一次。
+			if fresh, _, eerr := credential.EnsureFreshAccount(r.Context(), probeHTTPClient(), s.probe(), route.AccountSide, route.AccountID, 2*time.Minute); eerr == nil {
+				acc = &fresh
+			}
+			cred := credential.CredentialOfAccount(*acc)
+			if strings.TrimSpace(cred.Token) == "" {
+				msg := "账号路由失败：该账号没有可用的 AccessToken"
+				s.note(ProxyLogEntry{Level: "bad", Model: route.Model, Tools: up.Tools,
+					Text: "拒绝请求：" + msg})
+				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
+				return
+			}
+			if route.AccountSide == variant.CN {
+				route.Endpoint = s.domesticEndpoint() + chatCompletionsPath
+				for k, v := range usage.CNCommonHeaders() {
+					headers[k] = v
+				}
+			} else {
+				route.Endpoint = s.upstreamBase() + chatCompletionsPath
+				for k, v := range usage.IntlCommonHeaders() {
+					headers[k] = v
+				}
+			}
+			headers["Authorization"] = "Bearer " + cred.Token
+			headers["X-User-Id"] = cred.UID
+		} else if route.TargetVariant == variant.CN {
+			// 内置官方后端：按 TargetVariant 自动分流国内端与国际端
 			cred, err := s.domesticCred(s.probe())
 			if err != nil || cred.Token == "" {
 				errText := "国内侧凭据不可用"

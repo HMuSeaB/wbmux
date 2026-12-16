@@ -116,6 +116,11 @@ type Config struct {
 	// ChatProxyAddr 允许用户自定义指定大模型转发专用的代理端口或地址（例如 7890、127.0.0.1:7890、http://127.0.0.1:7890）。
 	// 留空或未配置时默认纯直连（推荐防断连模式）。
 	ChatProxyAddr string `json:"chatProxyAddr,omitempty"`
+
+	// AccountModelSelections 记录"把其他账号的哪些模型注入主账号桌面端"的勾选状态。
+	// key 为 "<side>:<accountID>"（例如 "intl:acc_xxx" / "cn:acc_yyy"），
+	// value 为该账号下被勾选的模型 ID 列表。
+	AccountModelSelections map[string][]string `json:"accountModelSelections,omitempty"`
 }
 
 // ProviderIDPrefix 是注入条目 id 里"自备提供方"那一段的前缀。

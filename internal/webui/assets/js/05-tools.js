@@ -254,7 +254,10 @@
       loadUsage(true, true);
     }
     if (page === "log") loadProxyLog(true);
-    if (page === "growth") loadDomesticGrowth(false);
+    if (page === "growth") {
+      loadDomesticGrowth(false);
+      loadDomesticGrowthAccounts(false);
+    }
     if (page === "switch") {
       loadClientUpdateState();
       refreshClientProcStatus();
@@ -276,13 +279,18 @@
       } else {
         loadCheckin(false);
       }
+      loadMultiCheckin(false);
+      loadIntlActivity();
       loadClientUpdateState();
     }
     if (page === "workspace") loadWorkspace();
     if (page === "recycle") loadRecycle();
     // 存储盘点要遍历几万个文件（1–2 秒），只在切进来时算一次，不进轮询。
     if (page === "storage") loadStorage();
-    if (page === "providers") loadProviders(true);
+    if (page === "providers") {
+      loadProviders(true);
+      loadAccountModels(false);
+    }
     if (page === "compact") loadCompact();
     if (page === "gateway") loadGatewayAudit(true);
     if (page === "zcode") loadZCode(false);
@@ -888,6 +896,7 @@
     if (!box) return;
     if (checkinAsked) return;
     checkinAsked = true;
+    if (atBoot) loadMultiCheckin(true);
     loadAutoCheckinToggle();
     clear(box);
     box.appendChild(el("div", { class: "hint" },
@@ -1212,6 +1221,383 @@
     }).catch(function (e) {
       toast("领取失败：" + e.message, "bad");
     }).then(function () { checkinBusy(false); });
+  }
+
+  // ---------- 多账号每日签到 ----------
+  // 账号池里每个国内版账号各自查询/领取；国际版只显示状态。
+  // 打开界面时（atBoot）会先走一次 /api/checkin/accounts/auto：先查、未签才领。
+  var multiCheckinData = null;
+  var multiCheckinBusyFlag = false;
+  var multiCheckinAutoDone = false;
+
+  function setMultiCheckinBusy(on) {
+    multiCheckinBusyFlag = on;
+    ["btn-multi-checkin-refresh", "btn-multi-checkin-claim-all"].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.disabled = on;
+    });
+    if (!on) syncMultiCheckinButtons();
+  }
+
+  function syncMultiCheckinButtons() {
+    var btn = document.getElementById("btn-multi-checkin-claim-selected");
+    var boxes = document.querySelectorAll(".multi-checkin-cb");
+    var checked = document.querySelectorAll(".multi-checkin-cb:checked");
+    if (btn) btn.disabled = multiCheckinBusyFlag || checked.length === 0;
+    var all = document.getElementById("chk-multi-checkin-select-all");
+    if (all) {
+      all.checked = boxes.length > 0 && checked.length === boxes.length;
+      all.disabled = boxes.length === 0;
+    }
+  }
+
+  function renderMultiAutoNote(res) {
+    var box = document.getElementById("multi-checkin-note");
+    if (!box || !res) return;
+    if (res.skipped === "disabled") return;
+    var results = res.results || [];
+    if (!results.length && !res.note) return;
+    clear(box);
+    var cls = (res.failed > 0 || res.skipped === "error") ? "note warn" : "note ok";
+    box.appendChild(el("div", { class: cls, style: "margin-bottom:8px", text: res.note || "多账号自动签到完成" }));
+  }
+
+  function renderMultiCheckin(data) {
+    var box = document.getElementById("multi-checkin-body");
+    if (!box) return;
+    clear(box);
+    var list = (data && data.accounts) || [];
+    if (!list.length) {
+      box.appendChild(el("div", { class: "hint",
+        text: "账号池里还没有账号。点上方「＋ 添加账号」，或到「概览与额度」页的账号卡片点「＋ 添加账号 / 切换账号 → 添加新账号」，支持国内版与国际版。" }));
+      syncMultiCheckinButtons();
+      return;
+    }
+    var tbl = el("div", { style: "display:flex;flex-direction:column;gap:8px" });
+    list.forEach(function (a) {
+      var isCN = a.side === "cn";
+      var name = a.nickname || a.uid || a.id;
+      var left = el("div", { style: "display:flex;align-items:center;gap:8px;min-width:0;flex:1;flex-wrap:wrap" });
+      if (isCN) {
+        var cb = el("input", {
+          type: "checkbox",
+          class: "multi-checkin-cb",
+          style: "margin:0",
+          "data-side": a.side,
+          "data-id": a.id
+        });
+        cb.addEventListener("change", syncMultiCheckinButtons);
+        left.appendChild(cb);
+      }
+      left.appendChild(el("span", { style: "font-weight:600;font-size:12.5px;color:var(--ink-1)", text: name }));
+      left.appendChild(el("span", { class: "pill ghost", style: "font-size:10.5px", text: isCN ? "国内版" : "国际版" }));
+      if (a.active) left.appendChild(el("span", { class: "pill ok", style: "font-size:10.5px", text: "当前主账号" }));
+      if (isCN && a.hasRefreshToken) {
+        left.appendChild(el("span", {
+          class: "pill",
+          style: "font-size:10.5px;background:rgba(99,102,241,0.18);border:1px solid rgba(99,102,241,0.38);color:#a5b4fc",
+          text: "⚡ 自动保鲜"
+        }));
+      }
+
+      var right = el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap" });
+      if (!isCN) {
+        right.appendChild(el("span", { class: "hint", style: "margin:0",
+          text: a.note || "国际版没有每日签到活动（每日活跃见成长中心）" }));
+      } else if (a.err) {
+        right.appendChild(el("span", { class: "pill bad", style: "font-size:10.5px", text: "查询失败：" + a.err }));
+      } else if (!a.checkin) {
+        right.appendChild(el("span", { class: "hint", style: "margin:0", text: a.note || "暂无签到状态" }));
+      } else {
+        var st = a.checkin;
+        if (!st.active) {
+          right.appendChild(el("span", { class: "pill", style: "font-size:10.5px", text: "未开签到活动" }));
+        } else if (st.todayCheckedIn) {
+          right.appendChild(el("span", { class: "pill ok", style: "font-size:10.5px",
+            text: "今日已签 +" + (st.todayCredit || 0) + " · 连签 " + (st.streakDays || 0) + " 天" }));
+        } else {
+          right.appendChild(el("span", { class: "pill warn", style: "font-size:10.5px",
+            text: "今日未签 · 连签 " + (st.streakDays || 0) + " 天" }));
+          right.appendChild(el("span", { class: "hint", style: "margin:0", text: "每日 " + (st.dailyCredit || 0) + " 积分" }));
+        }
+      }
+
+      tbl.appendChild(el("div", {
+        style: "display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border:1px solid var(--g5);border-radius:var(--r-sm);background:rgba(255,255,255,0.02);flex-wrap:wrap"
+      }, [left, right]));
+    });
+    box.appendChild(tbl);
+    syncMultiCheckinButtons();
+  }
+
+  function loadMultiCheckin(atBoot) {
+    var box = document.getElementById("multi-checkin-body");
+    if (!box) return;
+    if (multiCheckinBusyFlag) return;
+    if (!atBoot && multiCheckinData && box.childNodes.length) {
+      renderMultiCheckin(multiCheckinData);
+      return;
+    }
+    setMultiCheckinBusy(true);
+    if (!multiCheckinData) {
+      clear(box);
+      box.appendChild(el("div", { class: "hint" }, [
+        el("span", { class: "spinner" }), "正在读取多账号签到状态…"
+      ]));
+    }
+    var before = Promise.resolve(null);
+    if (atBoot && !multiCheckinAutoDone) {
+      multiCheckinAutoDone = true;
+      before = api("/api/checkin/accounts/auto", { method: "POST" }).catch(function (e) {
+        return { skipped: "error", note: "多账号自动签到失败：" + e.message, results: [], failed: 1 };
+      });
+    }
+    before.then(function (autoRes) {
+      if (autoRes) renderMultiAutoNote(autoRes);
+      return api("/api/checkin/accounts?ts=" + Date.now());
+    }).then(function (data) {
+      multiCheckinData = data || { accounts: [] };
+      renderMultiCheckin(multiCheckinData);
+    }).catch(function (e) {
+      clear(box);
+      box.appendChild(el("div", { class: "note bad", text: "读取多账号签到状态失败：" + e.message }));
+    }).then(function () { setMultiCheckinBusy(false); });
+  }
+
+  function refreshMultiCheckin() {
+    if (multiCheckinBusyFlag) return;
+    multiCheckinData = null;
+    loadMultiCheckin(false);
+  }
+
+  function collectMultiCheckinRefs() {
+    var refs = [];
+    document.querySelectorAll(".multi-checkin-cb:checked").forEach(function (cb) {
+      refs.push({ side: cb.getAttribute("data-side"), id: cb.getAttribute("data-id") });
+    });
+    return refs;
+  }
+
+  function claimMultiCheckin(refs, all) {
+    if (multiCheckinBusyFlag) return;
+    if (!all && (!refs || !refs.length)) {
+      toast("请先勾选要领取的账号", "bad");
+      return;
+    }
+    setMultiCheckinBusy(true);
+    var payload = all ? { all: true } : { accounts: refs };
+    api("/api/checkin/accounts/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (data) {
+      var results = data.results || [];
+      var detail = el("div", {
+        class: "note " + ((data.failed || 0) > 0 ? "warn" : "ok"),
+        style: "margin-bottom:8px"
+      });
+      detail.appendChild(el("div", { style: "font-weight:600;margin-bottom:4px", text: data.note || "多账号签到完成" }));
+      results.forEach(function (o) {
+        var name = (o.side === "cn" ? "国内版" : "国际版") + " · " + (o.nickname || o.uid || o.id);
+        var msg;
+        if (o.error) msg = "失败：" + o.error;
+        else if (o.skipped === "inactive") msg = "跳过：国际版没有每日签到活动";
+        else if (o.alreadyCheckedIn) msg = o.message || "今日已签，未重复领取";
+        else msg = "领取成功 +" + (o.credit || 0) + " 积分";
+        detail.appendChild(el("div", { style: "font-size:11.5px", text: name + "：" + msg }));
+      });
+      var noteBox = document.getElementById("multi-checkin-note");
+      if (noteBox) {
+        clear(noteBox);
+        noteBox.appendChild(detail);
+      }
+      toast(data.note || "多账号签到完成", (data.failed || 0) > 0 ? "bad" : "ok");
+      multiCheckinData = null;
+      return api("/api/checkin/accounts?ts=" + Date.now()).then(function (d) {
+        multiCheckinData = d;
+        renderMultiCheckin(d);
+      });
+    }).catch(function (e) {
+      toast("多账号领取失败：" + e.message, "bad");
+    }).then(function () { setMultiCheckinBusy(false); });
+  }
+
+  // ---------- 国际版每日活跃打卡（多账号） ----------
+  // 账号池里每个国际版账号各自查询连续活跃、各自模拟今日活跃会话；
+  // 模拟成功后服务端按账号记录“今日已完成”，自动任务每天 8 点后补跑未完成的账号。
+  var intlActiveBusyFlag = false;
+
+  function syncIntlActiveButtons() {
+    var boxes = document.querySelectorAll(".intl-active-cb");
+    var checked = document.querySelectorAll(".intl-active-cb:checked").length;
+    var btnSel = document.getElementById("btn-intl-active-simulate-selected");
+    if (btnSel) btnSel.disabled = intlActiveBusyFlag || checked === 0;
+    ["btn-intl-active-simulate-all", "btn-intl-active-refresh"].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.disabled = intlActiveBusyFlag;
+    });
+    boxes.forEach(function (cb) { cb.disabled = intlActiveBusyFlag; });
+    var chkAll = document.getElementById("chk-intl-active-select-all");
+    if (chkAll) chkAll.checked = boxes.length > 0 && checked === boxes.length;
+  }
+
+  function renderIntlActive(data) {
+    var box = document.getElementById("intl-active-body");
+    if (!box) return;
+    clear(box);
+    var list = (data && data.accounts) || [];
+    var noteEl = document.getElementById("intl-active-note");
+    if (noteEl && data && data.note) noteEl.textContent = data.note;
+    if (!list.length) {
+      box.appendChild(el("div", { class: "hint",
+        text: "账号池里还没有国际版账号。点上方「＋ 添加国际账号」加入（不抢占当前主账号），添加后这里会列出每个账号的活跃打卡状态。" }));
+      syncIntlActiveButtons();
+      return;
+    }
+    list.forEach(function (a) {
+      var name = a.nickname || a.uid || a.id;
+      var card = el("div", { class: "card", style: "padding:12px 14px;margin-bottom:10px" });
+      var cb = el("input", { type: "checkbox", class: "intl-active-cb", style: "margin:0" });
+      cb.setAttribute("data-side", a.side || "intl");
+      cb.setAttribute("data-id", a.id);
+      cb.addEventListener("change", syncIntlActiveButtons);
+      var headKids = [
+        cb,
+        el("span", { style: "font-weight:600;font-size:13px;color:var(--ink-1)", text: name }),
+        el("span", { class: "pill ghost", style: "font-size:10.5px", text: "国际版" })
+      ];
+      if (a.isMain) headKids.push(el("span", { class: "pill ok", style: "font-size:10.5px", text: "当前主账号" }));
+      if (a.hasRefreshToken) headKids.push(el("span", { class: "pill ghost", style: "font-size:10.5px", text: "⚡ 自动保鲜" }));
+      headKids.push(el("span", { class: "pill " + (a.simulatedToday ? "ok" : "warn"), style: "font-size:10.5px",
+        text: a.simulatedToday ? "今日已模拟" : "今日未模拟" }));
+      if (a.streak) {
+        var stText = "连签 " + (a.streak.days || 0) + " 天";
+        if (a.streak.monthTotalDays) stText += " · 本月 " + a.streak.monthTotalDays + " 天";
+        if (a.streak.nextTier) stText += " · 下一档 " + a.streak.nextTier + " 还差 " + (a.streak.nextTierRemaining || 0) + " 天";
+        headKids.push(el("span", { class: "pill ghost", style: "font-size:10.5px", text: stText }));
+      }
+      card.appendChild(el("div", {
+        style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap"
+      }, headKids));
+      if (!a.ok) {
+        card.appendChild(el("div", { class: "note warn", style: "margin-top:8px",
+          text: "读取连续活跃状态失败：" + (a.err || "凭据不可用或网络异常") + "。仍可勾选后尝试模拟今日活跃。" }));
+      } else if (a.streak && a.streak.tiers && a.streak.tiers.length) {
+        var claimable = a.streak.tiers.filter(function (t) { return t.status === "claimable"; });
+        if (claimable.length) {
+          var row = el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center" }, [
+            el("span", { class: "hint", style: "margin:0;font-size:11px", text: "可兑换里程碑奖励：" })
+          ]);
+          claimable.forEach(function (t) {
+            var b = el("button", { class: "ghost", style: "padding:3px 9px;font-size:11.5px",
+              text: "领取 " + t.tier + (t.credit ? " (+" + t.credit + " 积分)" : "") });
+            b.addEventListener("click", function () { redeemIntlActiveTier(a, t, b); });
+            row.appendChild(b);
+          });
+          card.appendChild(row);
+        }
+      }
+      if (a.lastSimDay) {
+        card.appendChild(el("div", { class: "hint", style: "margin:6px 0 0 0;font-size:11px",
+          text: "最近模拟活跃日期：" + a.lastSimDay }));
+      }
+      box.appendChild(card);
+    });
+    syncIntlActiveButtons();
+  }
+
+  function loadIntlActivity() {
+    var box = document.getElementById("intl-active-body");
+    if (!box) return;
+    var noteEl = document.getElementById("intl-active-note");
+    if (noteEl) noteEl.textContent = "正在读取国际版账号连续活跃状态…";
+    clear(box);
+    box.appendChild(el("div", { class: "hint" }, [el("span", { class: "spinner" }), "正在查询各国际账号的连续活跃状态…"]));
+    api("/api/growth/intl/accounts")
+      .then(function (data) {
+        renderIntlActive(data || { accounts: [] });
+      })
+      .catch(function (e) {
+        clear(box);
+        box.appendChild(el("div", { class: "note bad", text: "读取国际账号活跃状态失败：" + e.message }));
+        if (noteEl) noteEl.textContent = "";
+        syncIntlActiveButtons();
+      });
+  }
+
+  function collectIntlActiveRefs() {
+    var refs = [];
+    document.querySelectorAll(".intl-active-cb:checked").forEach(function (cb) {
+      refs.push({ side: cb.getAttribute("data-side") || "intl", id: cb.getAttribute("data-id") });
+    });
+    return refs;
+  }
+
+  function renderIntlActiveResults(results) {
+    var box = document.getElementById("intl-active-result");
+    if (!box) return;
+    clear(box);
+    if (!results.length) { box.hidden = true; return; }
+    box.hidden = false;
+    results.forEach(function (r) {
+      var name = r.nickname || r.uid || r.id;
+      var line;
+      if (r.skipped === "already") line = "今日已完成，跳过（未重复调用）";
+      else if (!r.ok) line = "失败：" + (r.err || "未知错误");
+      else {
+        line = "模拟成功：模型 " + (r.model || "?") + " · 耗时 " + (r.durationMs || 0) + "ms（首字 " + (r.ttftMs || 0) + "ms）";
+        if (r.creditNote) line += " · " + r.creditNote;
+      }
+      box.appendChild(el("div", { class: "note " + (r.ok ? "ok" : "bad"), style: "margin:4px 0",
+        text: "国际版 · " + name + "：" + line }));
+    });
+  }
+
+  function simulateIntlAccounts(payload) {
+    if (intlActiveBusyFlag) return;
+    intlActiveBusyFlag = true;
+    syncIntlActiveButtons();
+    var noteEl = document.getElementById("intl-active-note");
+    var resBox = document.getElementById("intl-active-result");
+    if (noteEl) noteEl.textContent = "正在为国际账号模拟今日活跃对话（逐个调用限免模型并上报遥测，请稍候）…";
+    if (resBox) { resBox.hidden = true; clear(resBox); }
+    api("/api/growth/intl/accounts/simulate-active", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      if (noteEl) noteEl.textContent = res.note || "模拟完成";
+      toast(res.note || "国际账号模拟活跃完成", (res.failed || 0) > 0 ? "bad" : "ok");
+      renderIntlActiveResults(res.results || []);
+      intlActiveBusyFlag = false;
+      loadIntlActivity();
+    }).catch(function (e) {
+      intlActiveBusyFlag = false;
+      if (noteEl) noteEl.textContent = "模拟活跃失败：" + e.message;
+      toast("模拟活跃失败：" + e.message, "bad");
+      syncIntlActiveButtons();
+    });
+  }
+
+  function redeemIntlActiveTier(acc, tier, btn) {
+    if (intlActiveBusyFlag) return;
+    intlActiveBusyFlag = true;
+    syncIntlActiveButtons();
+    if (btn) btn.disabled = true;
+    api("/api/growth/redeem", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: acc.id, tier: tier.tier })
+    }).then(function (res) {
+      toast("已为「" + (acc.nickname || acc.uid || acc.id) + "」兑换 " + tier.tier + " 里程碑" +
+        (res.granted ? "，+" + res.granted + " 积分" : ""), "ok");
+      intlActiveBusyFlag = false;
+      loadIntlActivity();
+    }).catch(function (e) {
+      intlActiveBusyFlag = false;
+      toast("兑换失败：" + e.message, "bad");
+      syncIntlActiveButtons();
+    });
   }
 
   // ---- 安装包解包与版本对比 ----

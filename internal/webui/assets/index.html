@@ -462,6 +462,24 @@
       </div>
     </div>
   </section>
+  <section id="acct-route-sec" style="margin-top:24px">
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-swap"/></svg>所有账号模型 → 主账号桌面端</h2>
+    <p class="sub">
+      把账号池里<strong>任意账号</strong>（当前主账号、其他国内账号、国际版账号）的可用模型，经本机代理路由到
+      <strong>国内主账号的桌面端</strong>使用：勾选模型后点击「保存勾选并注入」，条目会以
+      <code>wbmux-acct-</code> 前缀写入国内客户端 <code>models.json</code>；请求按该账号自己的凭据转发到对应后端，
+      消耗的是模型所属账号的额度，与主账号互不抢占。
+    </p>
+    <div class="row" style="margin-top:12px">
+      <button id="btn-acct-models-add-cn" title="添加一个国内版账号到多账号池（不抢占当前主账号）">＋ 添加国内账号</button>
+      <button id="btn-acct-models-add-intl" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
+      <button id="btn-acct-models-refresh">刷新账号模型清单</button>
+      <button class="primary" id="btn-acct-models-inject-free" title="把国际版所有账号当前限时免费的文本模型一键勾选并注入国内主账号桌面端（会覆盖这些账号原有的非限免勾选）">⚡ 一键注入国际账号免费模型</button>
+      <button class="primary" id="btn-acct-models-inject" disabled>保存勾选并注入</button>
+      <span class="hint" id="acct-models-note" style="margin:0"></span>
+    </div>
+    <div id="acct-models-body" style="margin-top:14px"></div>
+  </section>
 
     </div>
     <div data-page="compact" hidden>
@@ -837,6 +855,29 @@
           基于逆向提取的 Desktop 5.5.6 事件族、Web 遥测与小程序事件链，<strong>无需打开桌面客户端、无需人工点按界面</strong>，一键点亮领奖。
         </p>
 
+        <!-- 所有国内账号成长概览 -->
+        <div id="growth-accounts-panel" style="margin-bottom:16px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <h3 style="font-size:13.5px;font-weight:650;color:var(--ink);margin:0">所有国内账号成长概览</h3>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin:0">
+              <button class="ghost" id="btn-growth-acct-refresh">刷新账号列表</button>
+              <button class="ghost" id="btn-growth-acct-add-cn">＋ 添加国内账号</button>
+              <button class="ghost" id="btn-growth-acct-claim-selected" disabled>领取选中账号奖励</button>
+              <button class="ghost" id="btn-growth-acct-sweep-selected" disabled>扫荡选中账号</button>
+              <button class="ghost" id="btn-growth-acct-claim-all">领奖全部账号</button>
+              <button class="ghost" id="btn-growth-acct-sweep-all">扫荡全部账号</button>
+            </div>
+          </div>
+          <div class="row" style="margin:0 0 8px 0;gap:8px;align-items:center">
+            <label style="font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:5px;cursor:pointer;user-select:none">
+              <input type="checkbox" id="chk-growth-acct-select-all" style="margin:0">
+              全选
+            </label>
+            <span class="hint" id="growth-acct-note" style="margin:0"></span>
+          </div>
+          <div id="growth-acct-list" style="display:flex;flex-direction:column;gap:8px"><div class="hint">正在读取国内账号成长概览…</div></div>
+        </div>
+
         <!-- 官方异常故障补偿预警横幅 (默认隐藏，查到 pending 时激活) -->
         <div id="growth-comp-banner" class="growth-comp-banner" hidden>
           <div style="display:flex;align-items:center;gap:10px">
@@ -970,8 +1011,11 @@
 
         <!-- 17项任务矩阵列表 -->
         <div style="margin-top:20px">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-            <h3 style="font-size:13.5px;font-weight:650;color:var(--ink);margin:0">全量成长任务矩阵 (17项自动化 + 1项微信捐赠)</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:10px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <h3 style="font-size:13.5px;font-weight:650;color:var(--ink);margin:0">全量成长任务矩阵 (17项自动化 + 1项微信捐赠)</h3>
+              <span class="pill ghost" id="growth-view-account-label" style="font-size:11px">当前查看：主账号（当前活跃账号）</span>
+            </div>
             <span style="font-size:11.5px;color:var(--ink-3)" id="growth-task-count">加载中…</span>
           </div>
 
@@ -1032,6 +1076,30 @@
     <div id="checkin-body" style="margin-top:14px"></div>
   </section>
   <section style="margin-top:24px">
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-layers"/></svg>多账号每日签到</h2>
+    <p class="sub">
+      账号池里的<strong>每个国内版账号</strong>各自持有凭据、各自查询/领取签到积分；
+      已签过的账号按幂等成功处理，不会重复领。国际版账号只显示状态（国际版没有每日签到活动）。
+    </p>
+    <p class="sub">
+      打开 wbmux 时（若上方「打开界面时自动签到」已开启）会先查一遍所有国内账号，
+      <strong>只有今天还没签的才自动领取</strong>；也可在下方手动勾选账号后批量领取。
+    </p>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="btn-multi-checkin-add-account" title="添加一个国内版账号到多账号池（不抢占当前主账号）">＋ 添加国内账号</button>
+      <button class="primary" id="btn-multi-checkin-add-intl-account" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
+      <button id="btn-multi-checkin-refresh">刷新账号签到状态</button>
+      <button class="primary" id="btn-multi-checkin-claim-selected" disabled>领取选中账号</button>
+      <button id="btn-multi-checkin-claim-all">全部领取（幂等）</button>
+      <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="chk-multi-checkin-select-all" style="margin:0">
+        全选国内账号
+      </label>
+    </div>
+    <div id="multi-checkin-note" style="margin-top:10px"></div>
+    <div id="multi-checkin-body" style="margin-top:12px"></div>
+  </section>
+  <section style="margin-top:24px">
     <h2><svg class="ico-sm" aria-hidden="true" style="color:var(--brand)"><use href="#i-zap"/></svg>国际版每日活跃打卡 (次日自动发放 +30 积分)</h2>
     <p class="sub">
       国际版（WorkBuddy / CodeBuddy International）不设静态签到接口，而是通过<strong>每日有效桌面问答会话</strong>核算活跃度。官方在次日凌晨跑批统一发放 <strong>+30 积分</strong>，并累计连续活跃进度（可阶梯兑换 50~150 积分）。
@@ -1040,12 +1108,23 @@
       如果你当天未通过客户端对话，或自选模型未走官方桌面链路，可在此<strong>完整跑一次模拟对话</strong>：后端将携带官方 8 大桌面身份头，自动动态匹配当前官方免积分模型（如 <code>hy4free</code> 等），完整走完流式交互并上报 6 项遥测事件闭环。
     </p>
     <div class="row" style="margin-top:14px">
-      <button class="primary" id="btn-checkin-intl-simulate" style="background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff">
-        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-zap"/></svg> 模拟今日活跃对话 (+30 积分)
+      <button class="primary" id="btn-intl-active-simulate-selected" disabled style="background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-zap"/></svg> 模拟选中账号活跃 (+30 积分)
       </button>
-      <span class="hint" id="checkin-intl-simulate-hint" style="margin:0"></span>
+      <button class="primary" id="btn-intl-active-simulate-all" style="background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff">
+        全部国际账号模拟 (+30 积分)
+      </button>
+      <button id="btn-intl-active-refresh">刷新国际账号活跃状态</button>
+      <button class="ghost" id="btn-intl-active-add-account" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
+      <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="chk-intl-active-select-all" style="margin:0">
+        全选国际账号
+      </label>
+      <span class="hint" id="intl-active-hint" style="margin:0"></span>
     </div>
-    <div id="checkin-intl-simulate-box" style="margin-top:14px" hidden></div>
+    <div id="intl-active-note" style="margin-top:10px"></div>
+    <div id="intl-active-body" style="margin-top:12px"></div>
+    <div id="intl-active-result" style="margin-top:12px" hidden></div>
   </section>
   <section>
     <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-clock"/></svg>自动签到的边界</h2>

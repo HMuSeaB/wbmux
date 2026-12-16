@@ -2,6 +2,8 @@
 
   var usageData = null;
   var usageHistoryData = null;
+  var accountsQuotaData = null;
+  var accountsQuotaBusy = false;
   var usageHistoryLoading = false;
   try {
     var rawUsageCache = localStorage.getItem("wbmux_usage_cache");
@@ -10,9 +12,13 @@
     }
   } catch (e) {}
 
-  // showTokenImportModal 弹出免装国际客户端录入凭据的模态窗口（支持官方拟真一键登录与手动导入）。
-  function showTokenImportModal(side) {
+  // showTokenImportModal 弹出多账号录入凭据的模态窗口（支持官方拟真一键登录与手动导入）。
+  // side: "cn" | "intl"；activate=false 时只纳管到多账号池，不抢占当前主账号。
+  function showTokenImportModal(side, activate, onDone) {
     side = side || "intl";
+    if (activate === undefined) activate = true;
+    var isCN = side === "cn";
+    var sideName = isCN ? "国内版" : "国际版";
     var existing = document.getElementById("token-import-modal");
     if (existing) existing.remove();
 
@@ -23,7 +29,7 @@
     var head = el("div", { class: "modal-head" }, [
       el("div", { class: "modal-title" }, [
         el("svg", { class: "ico ico-sm", html: '<use href="#i-layers"/>' }),
-        "国际版凭据录入 · 多方式获取"
+        sideName + "凭据录入 · 多方式获取"
       ]),
       el("button", { class: "modal-close", html: '<svg class="ico ico-sm"><use href="#i-x"/></svg>', onclick: closeModal })
     ]);
@@ -116,7 +122,7 @@
       style: "background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.22);border-radius:var(--r-sm);padding:10px 12px;font-size:12px;line-height:1.5;color:var(--ink-2)"
     }, [
       el("div", { style: "font-weight:600;color:var(--ink-1);margin-bottom:4px", text: "💡 手动提取 Token 指引：" }),
-      el("div", { text: "1. 浏览器打开并登录国际官网 codebuddy.ai；" }),
+      el("div", { text: "1. 浏览器打开并登录" + (isCN ? "国内官网 codebuddy.cn" : "国际官网 codebuddy.ai") + "；" }),
       el("div", { text: "2. 按 F12 打开开发者工具 → 切换到「网络 (Network)」标签；" }),
       el("div", { text: "3. 复制任意 API 请求头中的 Bearer Token。" })
     ]);
@@ -210,7 +216,11 @@
       btnLaunchAuth.textContent = "正在向官方申请授权…";
       resultBox.style.display = "none";
 
-      api("/api/auth/start", { method: "POST" }).then(function (res) {
+      api("/api/auth/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ side: side, activate: !!activate })
+      }).then(function (res) {
         if (!res.ok || !res.state || !res.authUrl) {
           throw new Error("官方返回异常授权数据");
         }
@@ -271,11 +281,15 @@
               waitingBox.style.display = "none";
               resultBox.style.display = "block";
               resultBox.className = "note ok";
-              resultBox.textContent = "🎉 官方授权成功！已纳管并激活账号：" + (pollRes.nickname || pollRes.uid);
-              toast("官方拟真授权成功！已设为当前活跃账号", "ok");
+              var wasActivated = !pollRes.account || pollRes.account.active !== false;
+              resultBox.textContent = "🎉 官方授权成功！" +
+                (wasActivated ? "已纳管并激活账号：" : "已加入多账号池（当前主账号不变）：") +
+                (pollRes.nickname || pollRes.uid);
+              toast(wasActivated ? "官方拟真授权成功！已设为当前活跃账号" : "官方拟真授权成功！已加入多账号池", "ok");
               setTimeout(function () {
                 closeModal();
                 loadUsage(true, true);
+                if (typeof onDone === "function") onDone();
               }, 1200);
             } else if (pollRes.status === "failed" || pollRes.status === "expired") {
               stopAuthTimers();
@@ -317,11 +331,12 @@
 
       api("/api/credentials/import", {
         method: "POST",
-        body: JSON.stringify({ side: side, token: tok, uid: uid })
+        body: JSON.stringify({ side: side, token: tok, uid: uid, activate: !!activate })
       }).then(function (r) {
-        toast("凭据导入成功！欢迎 " + (r.nickname || r.uid), "ok");
+        toast(r.note || ("凭据导入成功！欢迎 " + (r.nickname || r.uid)), "ok");
         closeModal();
         loadUsage(true, true);
+        if (typeof onDone === "function") onDone();
       }).catch(function (e) {
         manualStatusBox.className = "note bad";
         manualStatusBox.textContent = "验证失败：" + e.message;
@@ -368,7 +383,7 @@
     var head = el("div", { class: "modal-head" }, [
       el("div", { class: "modal-title" }, [
         el("svg", { class: "ico ico-sm", html: '<use href="#i-layers"/>' }),
-        "国际版多账号管理 (Multi-Account Vault)"
+        (side === "cn" ? "国内版" : "国际版") + "多账号管理 (Multi-Account Vault)"
       ]),
       el("button", { class: "modal-close", html: '<svg class="ico ico-sm"><use href="#i-x"/></svg>', onclick: closeModal })
     ]);
@@ -516,7 +531,8 @@
       text: "+ 添加新账号",
       onclick: function () {
         closeModal();
-        showTokenImportModal(side);
+        // 从账号管理添加的是“其他账号”：只纳管到多账号池，不抢占当前主账号
+        showTokenImportModal(side, false);
       }
     });
     var btnClose = el("button", { class: "ghost", text: "关闭", onclick: closeModal });
@@ -1114,6 +1130,7 @@
         curatedCNModels = u.curatedCNModels;
       }
       renderUsage();
+      loadAccountsQuota(!!force);
       return u;
     }).catch(function (e) {
       if (!silent && box) {
@@ -2066,6 +2083,20 @@
       el("div", { class: "dash-head-actions" }, [
         el("button", {
           class: "ghost",
+          style: "padding:3px 10px;font-size:11.5px;white-space:nowrap;color:var(--accent);border-color:rgba(var(--accent-rgb),0.35)",
+          text: "＋ 添加账号",
+          title: "添加国内版账号到多账号池（不抢占当前主账号）",
+          onclick: function () { showTokenImportModal("cn", false); }
+        }),
+        el("button", {
+          class: "ghost",
+          style: "padding:3px 10px;font-size:11.5px;white-space:nowrap",
+          text: "切换账号 ▾",
+          title: "管理并切换已保存的多个国内账号",
+          onclick: function () { showAccountsManagerModal("cn"); }
+        }),
+        el("button", {
+          class: "ghost",
           style: "padding:3px 10px;font-size:11.5px;white-space:nowrap",
           text: "资产明细",
           title: "在站内直接查看国内版积分包与额度详单",
@@ -2154,6 +2185,13 @@
         ])
       ]),
       el("div", { class: "dash-head-actions" }, [
+        el("button", {
+          class: "ghost",
+          style: "padding:3px 10px;font-size:11.5px;white-space:nowrap;color:var(--accent);border-color:rgba(var(--accent-rgb),0.35)",
+          text: "＋ 添加账号",
+          title: "添加国际版账号到多账号池（不抢占当前主账号）",
+          onclick: function () { showTokenImportModal("intl", false); }
+        }),
         el("button", {
           class: "ghost",
           style: "padding:3px 10px;font-size:11.5px;white-space:nowrap",
@@ -2601,4 +2639,117 @@
     });
 
     box.appendChild(histDetails);
+
+    // ⑤ 所有账号额度（含当前主账号与账号池里的其他账号）
+    var accountsQuotaBox = el("div", { id: "accounts-quota-box", style: "margin-top:16px" });
+    box.appendChild(accountsQuotaBox);
+    renderAccountsQuota();
+  }
+
+  // ---------- 所有账号额度 ----------
+  // 后端 /api/accounts/quota 按账号池逐个拉取积分包与模型数（带 5 分钟缓存）。
+  function loadAccountsQuota(force) {
+    if (accountsQuotaBusy) return Promise.resolve();
+    accountsQuotaBusy = true;
+    renderAccountsQuota();
+    return api("/api/accounts/quota" + (force ? "?refresh=1" : ""))
+      .then(function (d) {
+        accountsQuotaData = d || { accounts: [] };
+      })
+      .catch(function (e) {
+        accountsQuotaData = { accounts: [], error: e.message || String(e) };
+      })
+      .then(function () {
+        accountsQuotaBusy = false;
+        renderAccountsQuota();
+      });
+  }
+
+  function renderAccountsQuota() {
+    var box = document.getElementById("accounts-quota-box");
+    if (!box) return;
+    clear(box);
+    var data = accountsQuotaData;
+    var list = (data && data.accounts) || [];
+    var card = el("div", { class: "card" });
+    var refreshBtn = el("button", {
+      class: "ghost",
+      style: "padding:3px 10px;font-size:11.5px;white-space:nowrap",
+      text: accountsQuotaBusy ? "读取中…" : "刷新账号额度"
+    });
+    refreshBtn.disabled = accountsQuotaBusy;
+    refreshBtn.addEventListener("click", function () { loadAccountsQuota(true); });
+    card.appendChild(el("div", { class: "card-head" }, [
+      el("span", { class: "card-title", html: ICO("layers", "ico-sm") + "所有账号额度" }),
+      refreshBtn
+    ]));
+
+    if (!data) {
+      card.appendChild(el("div", { class: "hint", text: "正在按账号读取积分包与额度…" }));
+      box.appendChild(card);
+      return;
+    }
+    if (data.error) {
+      card.appendChild(el("div", { class: "note bad", text: "读取所有账号额度失败：" + data.error }));
+      box.appendChild(card);
+      return;
+    }
+    if (!list.length) {
+      card.appendChild(el("div", { class: "hint",
+        text: "账号池里还没有账号。可在上方卡片点「＋ 添加账号」添加国内版或国际版账号。" }));
+      box.appendChild(card);
+      return;
+    }
+
+    list.forEach(function (a) {
+      var isCN = a.side === "cn";
+      var name = a.nickname || a.uid || a.id;
+      var uidShort = a.uid ? (a.uid.length > 12 ? a.uid.slice(0, 10) + "…" : a.uid) : "";
+      var row = el("div", {
+        style: "padding:10px 12px;border:1px solid var(--g4);border-radius:var(--r-sm);margin-top:8px"
+      });
+      var headLeft = el("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap" }, [
+        el("span", { style: "font-weight:600;font-size:12.5px;color:var(--ink-1)", text: name }),
+        el("span", { class: "pill ghost", style: "font-size:10px;padding:1px 6px", text: isCN ? "国内版" : "国际版" }),
+        a.isMain ? el("span", { class: "pill ok", style: "font-size:10px;padding:1px 6px", text: "当前主账号" }) : null,
+        a.hasRefreshToken ? el("span", { class: "pill ok", style: "font-size:10px;padding:1px 6px", text: "⚡ 自动保鲜" }) : null,
+        (uidShort && uidShort !== name) ? el("span", { class: "hint", style: "margin:0;font-size:10.5px", text: "UID " + uidShort }) : null
+      ]);
+      row.appendChild(el("div", {
+        style: "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"
+      }, [
+        headLeft,
+        el("span", { class: "pill " + (a.ok ? "ok" : "bad"), style: "font-size:10.5px",
+          text: a.ok ? (a.isMain ? "主账号实时" : "实时") : "读取失败" })
+      ]));
+
+      if (!a.ok) {
+        row.appendChild(el("div", { class: "hint", style: "margin:6px 0 0",
+          text: "额度读取失败：" + (a.err || "凭据不可用或网络异常") + "（可稍后点右上角「刷新账号额度」重试）" }));
+      } else if (a.packages && a.packages.length) {
+        row.appendChild(el("div", { class: "hint", style: "margin:6px 0 4px",
+          text: "积分包合计剩余 " + formatCreditNum(a.remain) + " / " + formatCreditNum(a.total) +
+            " · 可用模型 " + (a.modelCount || 0) + " 个" +
+            (a.freeModelCount ? "（限免 " + a.freeModelCount + "）" : "") }));
+        a.packages.slice(0, 6).forEach(function (p) {
+          var pct = p.total > 0 ? Math.round(p.remain / p.total * 100) : 0;
+          var fallbackKind = p.kind === "subscription" ? "订阅包" : (p.kind === "bonus" ? "赠送包" : "积分包");
+          var pname = p.name || (fallbackKind + (p.code ? " …" + String(p.code).slice(-6) : ""));
+          row.appendChild(el("div", { class: "bar-row" }, [
+            el("span", { class: "bar-name", title: p.name || p.code || "", text: pname }),
+            el("span", { class: "bar-track" }, [
+              el("span", { class: "bar-fill " + (isCN ? "cn" : "intl"), style: "width:" + Math.max(1.5, pct) + "%" })
+            ]),
+            el("span", { class: "bar-num", text: formatCreditNum(p.remain) + " / " + formatCreditNum(p.total) + " " + (p.unit || "") })
+          ]));
+        });
+      } else {
+        row.appendChild(el("div", { class: "hint", style: "margin:6px 0 0",
+          text: (isCN ? "包月尊享，无独立积分包" : "暂无积分包数据") +
+            " · 可用模型 " + (a.modelCount || 0) + " 个" +
+            (a.freeModelCount ? "（限免 " + a.freeModelCount + "）" : "") }));
+      }
+      card.appendChild(row);
+    });
+    box.appendChild(card);
   }

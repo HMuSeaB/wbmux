@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/HMuSeaB/wbmux/internal/config"
 )
 
 // 国际端"模拟活跃"每天只该跑一次，官方次日按日发放 +30 积分。
@@ -14,18 +16,19 @@ import (
 // 记录放在这里而不是 cmd/wbmux：定时任务要写、面板要读，两边都得能拿到。
 // 文件内容是日期（2006-01-02），比时间戳好查也好认。
 const (
-	intlSimDayFile = "intl-sim-day"
-	intlSimOffFile = "intl-sim-off"
+	intlSimDayFile         = "intl-sim-day"
+	intlSimOffFile         = "intl-sim-off"
+	intlSimAccountDaysFile = "intl-sim-account-days.json"
 )
 
 var intlSimMu sync.Mutex
 
 func intlSimDir() string {
-	home, err := os.UserHomeDir()
+	dir, err := config.Dir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".wbmux")
+	return dir
 }
 
 // IntlSimLastDay 返回最近一次成功模拟活跃的日期；没有记录返回空串。
@@ -146,4 +149,62 @@ func ReadIntlSimRecord() *IntlSimRecord {
 		return nil
 	}
 	return &rec
+}
+
+// IntlSimAccountDays 读回每个国际账号最近一次成功模拟活跃的日期
+// （accountID -> 2006-01-02）。多国际账号各自独立记录，互不覆盖。
+func IntlSimAccountDays() map[string]string {
+	dir := intlSimDir()
+	if dir == "" {
+		return map[string]string{}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, intlSimAccountDaysFile))
+	if err != nil {
+		return map[string]string{}
+	}
+	var days map[string]string
+	if json.Unmarshal(b, &days) != nil || days == nil {
+		return map[string]string{}
+	}
+	return days
+}
+
+// IntlSimAccountDay 返回指定国际账号最近一次成功模拟活跃的日期；没有记录返回空串。
+func IntlSimAccountDay(accountID string) string {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return ""
+	}
+	return strings.TrimSpace(IntlSimAccountDays()[accountID])
+}
+
+// MarkIntlSimAccountDay 记下某个国际账号今天已经模拟过活跃。
+func MarkIntlSimAccountDay(accountID, day string) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" || day == "" {
+		return
+	}
+	dir := intlSimDir()
+	if dir == "" {
+		return
+	}
+	intlSimMu.Lock()
+	defer intlSimMu.Unlock()
+	days := map[string]string{}
+	if b, err := os.ReadFile(filepath.Join(dir, intlSimAccountDaysFile)); err == nil {
+		if json.Unmarshal(b, &days) != nil || days == nil {
+			days = map[string]string{}
+		}
+	}
+	// 只保留今天的记录：跨天自动清空旧日期，避免文件无限增长。
+	for k, v := range days {
+		if v != day {
+			delete(days, k)
+		}
+	}
+	days[accountID] = day
+	_ = os.MkdirAll(dir, 0o755)
+	if b, err := json.MarshalIndent(days, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(dir, intlSimAccountDaysFile), b, 0o644)
+	}
 }

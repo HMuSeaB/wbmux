@@ -21,6 +21,11 @@ func (s *Server) handleInjectCustomModels(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
 		return
 	}
+	// 顶部「一键注入免费模型到国内端」也覆盖账号池里所有国际版账号：先按各
+	// 账号当前的限免清单更新勾选（读取失败的账号保留原勾选），再统一同步注入。
+	if _, _, selErr := s.selectFreeModelsForSide(variant.Intl, false); selErr != nil {
+		s.note(ProxyLogEntry{Level: "warn", Text: "一键注入：整理国际账号限免模型失败：" + compactError(selErr.Error())})
+	}
 	added, note, err := s.syncInto()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -302,7 +307,8 @@ func (s *Server) syncInto() (int, string, error) {
 		}
 	}
 
-	added, err := custommodels.Sync(path, base, s.token, intl, cfg.Providers, cfg.SelectedIntlModels)
+	accountGroups := s.accountGroupsFromConfig(cfg)
+	added, err := custommodels.SyncWithAccounts(path, base, s.token, intl, cfg.Providers, cfg.SelectedIntlModels, accountGroups)
 	if err != nil {
 		return 0, "", err
 	}
@@ -327,6 +333,7 @@ func (s *Server) syncInto() (int, string, error) {
 	for _, p := range cfg.Providers {
 		own += len(p.Models)
 	}
+	acctCount := accountSelectedModelCount(accountGroups)
 
 	var detailParts []string
 	if free > 0 {
@@ -337,6 +344,9 @@ func (s *Server) syncInto() (int, string, error) {
 	}
 	if own > 0 {
 		detailParts = append(detailParts, fmt.Sprintf("自备提供方 %d", own))
+	}
+	if acctCount > 0 {
+		detailParts = append(detailParts, fmt.Sprintf("账号模型 %d", acctCount))
 	}
 	detailStr := strings.Join(detailParts, " + ")
 	if detailStr == "" {

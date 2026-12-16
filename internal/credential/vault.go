@@ -111,9 +111,13 @@ func listAccountsLocked(p *variant.Probe, side variant.ID) ([]Account, error) {
 		_ = json.Unmarshal(raw, &list)
 	}
 
-	// 零配置平滑迁移：若账号库为空，自动检查官方当前已有凭据
+	// 零配置平滑迁移：若账号库为空，自动检查官方当前已有凭据。
+	// 国内版 5.6+ 的凭据是加密信封，Read 只能拿到 ErrSealed，需回退 Resolve 借客户端运行时解开。
 	if len(list) == 0 && p != nil {
 		curr, err := Read(p, side)
+		if err != nil && errors.Is(err, ErrSealed) {
+			curr, err = Resolve(p, side)
+		}
 		if err == nil && curr.Token != "" && (strings.HasPrefix(curr.Token, "eyJ") || len(curr.Token) >= 30) {
 			name := curr.Nickname
 			if name == "" {

@@ -35,6 +35,24 @@ const IDPrefix = "wbmux-intl-"
 // IDPrefixCN 是"国内模型"反向注入国际版客户端或本地网关代理的条目 id 前缀。
 const IDPrefixCN = "wbmux-cn-"
 
+// IDPrefixAccount 是"其他账号模型路由到主账号桌面端"的注入条目 id 前缀。
+// 完整形如 wbmux-acct-<side>-<accountID>-<modelID>，由代理按配置精确匹配路由。
+const IDPrefixAccount = "wbmux-acct-"
+
+// AccountEntryID 生成某账号下某模型的注入条目 id。
+func AccountEntryID(side, accountID, modelID string) string {
+	return IDPrefixAccount + side + "-" + accountID + "-" + modelID
+}
+
+// AccountModelGroup 描述一个"其他账号"的可注入模型集合与勾选结果。
+type AccountModelGroup struct {
+	Side        string
+	AccountID   string
+	AccountName string
+	Models      []usage.LiveModel
+	Selected    []string
+}
+
 // modelsDoc 是 models.json 的**新版**文档形状。
 //
 // 客户端 5.8.3 起，解析器要求顶层是对象：
@@ -58,7 +76,7 @@ type modelsDoc struct {
 // 决定把请求转给谁（见 webui.resolveRoute）。凡是这几个前缀开头的条目，
 // 同步时都可以放心重写——它们是我们的，不是用户的。
 func ownedPrefixes() []string {
-	return []string{IDPrefix, IDPrefixCN, config.ProviderIDPrefix}
+	return []string{IDPrefixAccount, IDPrefix, IDPrefixCN, config.ProviderIDPrefix}
 }
 
 // isOwned 判断一条条目是不是 wbmux 注入的。
@@ -118,6 +136,19 @@ func isOwned(id string) bool {
 // apiKey 是代理的鉴权令牌（GUI 令牌，仅本机回环有效）。
 // 返回注入的条目数。
 func Sync(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, providers []config.Provider, selectedIntl ...[]string) (int, error) {
+	var selectedList []string
+	if len(selectedIntl) > 0 {
+		selectedList = selectedIntl[0]
+	}
+	return syncCore(modelsJSONPath, chatURL, apiKey, intl, providers, selectedList, nil)
+}
+
+// SyncWithAccounts 在 Sync 的基础上，把"其他账号勾选的模型"也注入主桌面端清单。
+func SyncWithAccounts(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, providers []config.Provider, selectedIntl []string, accountGroups []AccountModelGroup) (int, error) {
+	return syncCore(modelsJSONPath, chatURL, apiKey, intl, providers, selectedIntl, accountGroups)
+}
+
+func syncCore(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, providers []config.Provider, selectedList []string, accountGroups []AccountModelGroup) (int, error) {
 	// 目录不存在时**不**替客户端创建：凭空生成一个空的 ~/.workbuddy 会让
 	// 客户端自己以为"这是已有档位"，而里面没有登录态。宁可明确报错，
 	// 让人先启动一次客户端——顺带把操作系统那句"找不到路径"翻译成人话。
@@ -127,10 +158,6 @@ func Sync(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, provid
 		}
 	}
 
-	var selectedList []string
-	if len(selectedIntl) > 0 {
-		selectedList = selectedIntl[0]
-	}
 	selectedSet := make(map[string]bool, len(selectedList))
 	for _, id := range selectedList {
 		if clean := strings.ToLower(strings.TrimSpace(id)); clean != "" {
@@ -140,7 +167,7 @@ func Sync(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, provid
 
 	// 先算清"这一轮到底有没有东西可注入"，再决定碰不碰文件。
 	// 只要有一个来源可用，就该照常剥旧重加（用户删了卡片、模型下线都要立刻反映）。
-	if !hasAnythingToInject(intl, providers, selectedSet) {
+	if !hasAnythingToInject(intl, providers, selectedSet, accountGroups) {
 		return 0, nil
 	}
 
@@ -281,6 +308,44 @@ func Sync(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, provid
 		added++
 	}
 
+	// 其他账号勾选模型：按 "<side>-<accountID>-<modelID>" 生成独立条目，
+	// 代理侧据此把请求精确路由到对应账号的凭据与后端。
+	for _, g := range accountGroups {
+		if len(g.Selected) == 0 || len(g.Models) == 0 {
+			continue
+		}
+		side := strings.TrimSpace(g.Side)
+		accID := strings.TrimSpace(g.AccountID)
+		if side == "" || accID == "" {
+			continue
+		}
+		chosen := make(map[string]bool, len(g.Selected))
+		for _, mid := range g.Selected {
+			if clean := strings.ToLower(strings.TrimSpace(mid)); clean != "" {
+				chosen[clean] = true
+			}
+		}
+		accName := strings.TrimSpace(g.AccountName)
+		if accName == "" {
+			accName = accID
+		}
+		for _, m := range g.Models {
+			mid := strings.TrimSpace(m.ID)
+			if mid == "" || !chosen[strings.ToLower(mid)] {
+				continue
+			}
+			entryID := AccountEntryID(side, accID, mid)
+			key := strings.ToLower(entryID)
+			if injectedIDs[key] {
+				continue
+			}
+			injectedIDs[key] = true
+			label := fmt.Sprintf("%s（%s）", displayName(m), accName)
+			kept = append(kept, buildLiveModelEntry(entryID, label, m, chatURL, apiKey))
+			added++
+		}
+	}
+
 	// 自备提供方（BYOK）：每张卡片按它的模型清单各生成一条。
 	//
 	// 这些条目的"上游"是用户自己的端点，注入条目本身仍然指向本机代理
@@ -371,14 +436,71 @@ func Sync(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, provid
 	return added, nil
 }
 
+// buildLiveModelEntry 按国际模型条目的同款字段表生成一个自定义模型条目。
+func buildLiveModelEntry(entryID, label string, m usage.LiveModel, chatURL, apiKey string) map[string]any {
+	ctxTokens := m.Ctx
+	if ctxTokens <= 0 {
+		ctxTokens = 1000000
+	}
+	entry := map[string]any{
+		"id":                entryID,
+		"name":              label,
+		"vendor":            "Custom",
+		"url":               chatURL,
+		"apiKey":            apiKey,
+		"useCustomProtocol": true,
+		"onlyReasoning":     false,
+		"supportsToolCall":  m.Tools,
+		"supportsImages":    m.Images,
+		"supportsReasoning": false,
+	}
+	if m.Ctx > 0 {
+		entry["maxInputTokens"] = m.Ctx
+		if m.ContextWindow != nil && len(m.ContextWindow.SupportedLengths) >= 2 {
+			defLen := m.ContextWindow.DefaultLength
+			if defLen <= 0 {
+				defLen = m.ContextWindow.SupportedLengths[0]
+			}
+			entry["contextWindow"] = map[string]any{
+				"defaultLength":    defLen,
+				"supportedLengths": m.ContextWindow.SupportedLengths,
+			}
+		} else if def := models.FindByID(m.ID); def != nil && len(def.SupportedLengths) >= 2 {
+			entry["contextWindow"] = def.ContextWindowDoc()
+		} else {
+			entry["contextWindow"] = buildContextWindowDoc(m.Ctx)
+		}
+	}
+	if m.MaxOutput > 0 {
+		entry["maxOutputTokens"] = m.MaxOutput
+	}
+	return entry
+}
+
 // hasAnythingToInject 报告这一轮是否有东西可注入。
 //
 // 判据必须与 Sync 的循环保持一致，否则会出现"它说有、但循环一条都没加"
 // 的分叉——那正是清空事故的成因。国际侧看 FreeNow 或在 selectedSet 中，
 // 自备侧看是否有非空模型名。
-func hasAnythingToInject(intl []usage.LiveModel, providers []config.Provider, selectedSet map[string]bool) bool {
+func hasAnythingToInject(intl []usage.LiveModel, providers []config.Provider, selectedSet map[string]bool, accountGroups []AccountModelGroup) bool {
 	if selectedSet != nil && (selectedSet["auto"] || selectedSet["auto-free"]) {
 		return true
+	}
+	for _, g := range accountGroups {
+		if len(g.Selected) == 0 || len(g.Models) == 0 {
+			continue
+		}
+		chosen := make(map[string]bool, len(g.Selected))
+		for _, mid := range g.Selected {
+			if clean := strings.ToLower(strings.TrimSpace(mid)); clean != "" {
+				chosen[clean] = true
+			}
+		}
+		for _, m := range g.Models {
+			if chosen[strings.ToLower(strings.TrimSpace(m.ID))] {
+				return true
+			}
+		}
 	}
 	for _, m := range intl {
 		if m.FreeNow || (selectedSet != nil && selectedSet[strings.ToLower(m.ID)]) {
@@ -401,6 +523,58 @@ func displayName(m usage.LiveModel) string {
 		return m.Name
 	}
 	return m.ID
+}
+
+// RemoveAccountEntries 只清理 wbmux-acct- 前缀的账号路由注入条目，
+// 其他来源与用户自己的条目原样保留。
+//
+// 取消勾选某个账号的全部模型时，本轮可能已没有任何其他可注入来源；
+// SyncWithAccounts 按"无来源不写盘"原则会保留旧文件，这里补一次定向清理，
+// 保证取消勾选后客户端模型选择器里不会残留旧条目。
+func RemoveAccountEntries(modelsJSONPath string) (int, error) {
+	raw, err := os.ReadFile(modelsJSONPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	list, ok := parseModelsJSON(raw)
+	if !ok {
+		return 0, fmt.Errorf("清单无法解析，未做改动")
+	}
+	var kept []map[string]any
+	removed := 0
+	for _, m := range list {
+		id, _ := m["id"].(string)
+		if strings.HasPrefix(id, IDPrefixAccount) {
+			removed++
+			continue
+		}
+		kept = append(kept, m)
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	if kept == nil {
+		kept = []map[string]any{}
+	}
+	out, err := json.MarshalIndent(modelsDoc{Models: kept}, "", "  ")
+	if err != nil {
+		return 0, err
+	}
+	if old, err := os.ReadFile(modelsJSONPath); err == nil {
+		_ = os.WriteFile(modelsJSONPath+".wbmux-bak", old, 0o644)
+	}
+	tmp := modelsJSONPath + ".wbmux-tmp"
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return 0, err
+	}
+	if err := os.Rename(tmp, modelsJSONPath); err != nil {
+		_ = os.Remove(tmp)
+		return 0, err
+	}
+	return removed, nil
 }
 
 // Remove 移除全部注入条目（回滚用），返回删除的条目数。

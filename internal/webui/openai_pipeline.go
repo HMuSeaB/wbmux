@@ -36,7 +36,16 @@ type chatPipeline struct {
 func newChatPipeline(s *Server, w http.ResponseWriter, req *http.Request, rawBody []byte, route upstreamRoute, up upstreamRequest, started time.Time) *chatPipeline {
 	accID := req.Header.Get("X-User-Id")
 	accName := route.Label
-	if route.Provider == nil {
+	if route.AccountRoute {
+		accName = route.Label
+		if acc, err := credential.FindAccount(s.probe(), route.AccountSide, route.AccountID); err == nil && acc != nil {
+			if acc.Nickname != "" {
+				accName = acc.Nickname
+			} else if acc.UID != "" {
+				accName = acc.UID
+			}
+		}
+	} else if route.Provider == nil {
 		accName = "国际账号"
 		if accs, err := credential.ListAccounts(s.probe(), variant.Intl); err == nil {
 			for _, a := range accs {
@@ -180,6 +189,31 @@ func (p *chatPipeline) tryAuthRefresh(resp *http.Response) bool {
 	if resp.StatusCode != http.StatusUnauthorized || p.route.Provider != nil {
 		return false
 	}
+	if p.route.AccountRoute {
+		if p.route.AccountID == "" {
+			return false
+		}
+		newAcc, errRefresh := credential.RefreshAccount(p.req.Context(), probeHTTPClient(), p.s.probe(), p.route.AccountSide, p.route.AccountID)
+		if errRefresh != nil || newAcc == nil || newAcc.Token == "" {
+			return false
+		}
+		p.s.note(ProxyLogEntry{
+			Level: "warn",
+			Model: p.route.Model,
+			Text: fmt.Sprintf("账号路由 401 令牌过期，已自动通过 RefreshToken 无感保鲜并重试 (账号: %s, UID: %s)",
+				nonEmpty(newAcc.Nickname, newAcc.ID), newAcc.UID),
+		})
+		usage.InvalidateLiveCache(p.route.AccountSide)
+		respRetry, errRetry := p.retryOnce(newAcc.Token, newAcc.UID)
+		if errRetry == nil && respRetry.StatusCode == http.StatusOK {
+			p.deliverSuccess(respRetry.Body, false, "账号刷新重试完成")
+			return true
+		}
+		if errRetry == nil {
+			_ = respRetry.Body.Close()
+		}
+		return false
+	}
 	newAcc, errRefresh := credential.RefreshAccount(p.req.Context(), probeHTTPClient(), p.s.probe(), variant.Intl, "active")
 	if errRefresh != nil || newAcc == nil || newAcc.Token == "" {
 		return false
@@ -266,7 +300,7 @@ func (p *chatPipeline) tryModelBusyRetry(initialResp *http.Response, initialBody
 
 // tryFailover 在遭遇 429/402 且非算力繁忙时触发多账号故障转移（Failover）。
 func (p *chatPipeline) tryFailover(resp *http.Response, isModelBusy bool) bool {
-	if isModelBusy || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusPaymentRequired) || p.route.Provider != nil {
+	if isModelBusy || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusPaymentRequired) || p.route.Provider != nil || p.route.AccountRoute {
 		return false
 	}
 

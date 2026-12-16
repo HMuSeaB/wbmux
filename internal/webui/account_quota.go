@@ -1,0 +1,136 @@
+package webui
+
+import (
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/HMuSeaB/wbmux/internal/credential"
+	"github.com/HMuSeaB/wbmux/internal/usage"
+	"github.com/HMuSeaB/wbmux/internal/variant"
+)
+
+// ---------- 所有账号额度 ----------
+//
+// 「额度与计费」页原本只展示两侧当前主账号的实时额度（usage.LiveAccounts）。
+// 账号池里的其他账号（国内备用号、国际版账号）也要能一眼看到各自的积分包
+// 余量与可用模型数，所以这里为每个账号调用带缓存的 accountLive（复用
+// 账号模型页同一份 5 分钟缓存，不额外增加上游压力）。
+
+type accountQuotaView struct {
+	Side            string              `json:"side"`
+	ID              string              `json:"id"`
+	UID             string              `json:"uid"`
+	Nickname        string              `json:"nickname"`
+	Active          bool                `json:"active"`
+	IsMain          bool                `json:"isMain"`
+	HasRefreshToken bool                `json:"hasRefreshToken"`
+	ExpiresAt       int64               `json:"expiresAt,omitempty"`
+	OK              bool                `json:"ok"`
+	Err             string              `json:"err,omitempty"`
+	Note            string              `json:"note,omitempty"`
+	ModelCount      int                 `json:"modelCount"`
+	FreeModelCount  int                 `json:"freeModelCount"`
+	Packages        []usage.LivePackage `json:"packages,omitempty"`
+	Remain          float64             `json:"remain"`
+	Total           float64             `json:"total"`
+}
+
+// handleAccountsQuota 返回账号池里全部账号（国内 + 国际，含主账号）的实时额度。
+// GET /api/accounts/quota?refresh=1 强制刷新（否则复用 5 分钟缓存）。
+func (s *Server) handleAccountsQuota(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
+		return
+	}
+	force := r.URL.Query().Get("refresh") == "1"
+	p := s.probe()
+
+	type quotaJob struct {
+		side variant.ID
+		acc  credential.Account
+	}
+	var jobs []quotaJob
+	for _, side := range []variant.ID{variant.CN, variant.Intl} {
+		accounts, err := credential.ListAccounts(p, side)
+		if err != nil {
+			continue
+		}
+		for _, acc := range accounts {
+			jobs = append(jobs, quotaJob{side: side, acc: acc})
+		}
+	}
+
+	views := make([]accountQuotaView, len(jobs))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, j := range jobs {
+		wg.Add(1)
+		go func(i int, j quotaJob) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			acc := j.acc
+			v := accountQuotaView{
+				Side:            string(j.side),
+				ID:              acc.ID,
+				UID:             acc.UID,
+				Nickname:        acc.Nickname,
+				Active:          acc.Active,
+				IsMain:          acc.Active,
+				HasRefreshToken: strings.TrimSpace(acc.RefreshToken) != "",
+				ExpiresAt:       acc.ExpiresAt,
+			}
+			live, err := s.accountLive(j.side, acc, force)
+			if err != nil {
+				v.Err = err.Error()
+				views[i] = v
+				return
+			}
+			if live != nil {
+				v.OK = live.OK
+				v.Err = live.Err
+				if live.Nickname != "" {
+					v.Nickname = live.Nickname
+				}
+				if live.UID != "" {
+					v.UID = live.UID
+				}
+				v.Packages = live.Packages
+				for _, pkg := range live.Packages {
+					v.Remain += pkg.Remain
+					v.Total += pkg.Total
+				}
+				v.ModelCount = len(live.Models)
+				for _, m := range live.Models {
+					if m.FreeNow {
+						v.FreeModelCount++
+					}
+				}
+			}
+			views[i] = v
+		}(i, j)
+	}
+	wg.Wait()
+
+	// 国内在前、国际在后；同侧主账号排最前。
+	sideOrder := map[string]int{"cn": 0, "intl": 1}
+	sort.SliceStable(views, func(a, b int) bool {
+		sa, sb := sideOrder[views[a].Side], sideOrder[views[b].Side]
+		if sa != sb {
+			return sa < sb
+		}
+		if views[a].IsMain != views[b].IsMain {
+			return views[a].IsMain
+		}
+		return false
+	})
+
+	writeJSON(w, map[string]any{
+		"accounts": views,
+		"count":    len(views),
+		"note":     "每个账号使用自己的凭据实时拉取积分包与模型清单（5 分钟缓存）。",
+	})
+}

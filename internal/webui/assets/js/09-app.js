@@ -49,6 +49,52 @@
   var btnGrowthClaimAll = document.getElementById("btn-growth-claim-all");
   if (btnGrowthClaimAll) btnGrowthClaimAll.addEventListener("click", claimAllDomesticTasks);
 
+  // 成长中心：所有国内账号概览与批量操作
+  var btnGrowthAcctRefresh = document.getElementById("btn-growth-acct-refresh");
+  if (btnGrowthAcctRefresh) btnGrowthAcctRefresh.addEventListener("click", function () { loadDomesticGrowthAccounts(false); });
+  var btnGrowthAcctAddCn = document.getElementById("btn-growth-acct-add-cn");
+  if (btnGrowthAcctAddCn) {
+    btnGrowthAcctAddCn.addEventListener("click", function () {
+      showTokenImportModal("cn", false, function () {
+        loadDomesticGrowthAccounts(false);
+        loadDomesticGrowth(true);
+      });
+    });
+  }
+  var btnGrowthAcctClaimSel = document.getElementById("btn-growth-acct-claim-selected");
+  if (btnGrowthAcctClaimSel) {
+    btnGrowthAcctClaimSel.addEventListener("click", function () {
+      batchDomesticAccounts("claim", collectGrowthAcctRefs(), false);
+    });
+  }
+  var btnGrowthAcctSweepSel = document.getElementById("btn-growth-acct-sweep-selected");
+  if (btnGrowthAcctSweepSel) {
+    btnGrowthAcctSweepSel.addEventListener("click", function () {
+      batchDomesticAccounts("sweep", collectGrowthAcctRefs(), false);
+    });
+  }
+  var btnGrowthAcctClaimAll = document.getElementById("btn-growth-acct-claim-all");
+  if (btnGrowthAcctClaimAll) {
+    btnGrowthAcctClaimAll.addEventListener("click", function () {
+      batchDomesticAccounts("claim", null, true);
+    });
+  }
+  var btnGrowthAcctSweepAll = document.getElementById("btn-growth-acct-sweep-all");
+  if (btnGrowthAcctSweepAll) {
+    btnGrowthAcctSweepAll.addEventListener("click", function () {
+      if (!confirm("为账号池里全部国内账号一键扫荡成长任务并领奖？（逐账号使用各自凭据执行）")) return;
+      batchDomesticAccounts("sweep", null, true);
+    });
+  }
+  var chkGrowthAcctAll = document.getElementById("chk-growth-acct-select-all");
+  if (chkGrowthAcctAll) {
+    chkGrowthAcctAll.addEventListener("change", function () {
+      var on = !!this.checked;
+      document.querySelectorAll(".growth-acct-cb").forEach(function (cb) { cb.checked = on; });
+      syncGrowthAcctButtons();
+    });
+  }
+
   var btnBuddyOpen1 = document.getElementById("btn-buddy-open-1");
   if (btnBuddyOpen1) btnBuddyOpen1.addEventListener("click", function () { openBuddyBlindBox(1); });
 
@@ -140,10 +186,71 @@
     loadCheckinStatus();
   });
   document.getElementById("btn-checkin-claim").addEventListener("click", claimCheckin);
-  var btnCheckinIntlSim = document.getElementById("btn-checkin-intl-simulate");
-  if (btnCheckinIntlSim) {
-    btnCheckinIntlSim.addEventListener("click", function () {
-      runIntlActiveSimulation(this, document.getElementById("checkin-intl-simulate-box"));
+  // 多账号签到按钮
+  var btnMultiCheckinAdd = document.getElementById("btn-multi-checkin-add-account");
+  if (btnMultiCheckinAdd) {
+    btnMultiCheckinAdd.addEventListener("click", function () {
+      showTokenImportModal("cn", false, refreshMultiCheckin);
+    });
+  }
+  var btnMultiCheckinAddIntl = document.getElementById("btn-multi-checkin-add-intl-account");
+  if (btnMultiCheckinAddIntl) {
+    btnMultiCheckinAddIntl.addEventListener("click", function () {
+      showTokenImportModal("intl", false, refreshMultiCheckin);
+    });
+  }
+  var btnMultiCheckinRefresh = document.getElementById("btn-multi-checkin-refresh");
+  if (btnMultiCheckinRefresh) btnMultiCheckinRefresh.addEventListener("click", refreshMultiCheckin);
+  var btnMultiCheckinSelected = document.getElementById("btn-multi-checkin-claim-selected");
+  if (btnMultiCheckinSelected) {
+    btnMultiCheckinSelected.addEventListener("click", function () {
+      claimMultiCheckin(collectMultiCheckinRefs(), false);
+    });
+  }
+  var btnMultiCheckinAll = document.getElementById("btn-multi-checkin-claim-all");
+  if (btnMultiCheckinAll) {
+    btnMultiCheckinAll.addEventListener("click", function () {
+      if (!confirm("为账号池里全部国内账号领取今日签到积分？（已签过的不会重复领）")) return;
+      claimMultiCheckin(null, true);
+    });
+  }
+  var chkMultiCheckinAll = document.getElementById("chk-multi-checkin-select-all");
+  if (chkMultiCheckinAll) {
+    chkMultiCheckinAll.addEventListener("change", function () {
+      var on = !!this.checked;
+      document.querySelectorAll(".multi-checkin-cb").forEach(function (cb) { cb.checked = on; });
+      syncMultiCheckinButtons();
+    });
+  }
+  var btnIntlActiveRefresh = document.getElementById("btn-intl-active-refresh");
+  if (btnIntlActiveRefresh) btnIntlActiveRefresh.addEventListener("click", loadIntlActivity);
+  var btnIntlActiveSel = document.getElementById("btn-intl-active-simulate-selected");
+  if (btnIntlActiveSel) {
+    btnIntlActiveSel.addEventListener("click", function () {
+      var refs = collectIntlActiveRefs();
+      if (!refs.length) { toast("请先勾选要模拟活跃的国际账号", "bad"); return; }
+      simulateIntlAccounts({ accounts: refs });
+    });
+  }
+  var btnIntlActiveAll = document.getElementById("btn-intl-active-simulate-all");
+  if (btnIntlActiveAll) {
+    btnIntlActiveAll.addEventListener("click", function () {
+      if (!confirm("为账号池里全部国际账号模拟今日活跃对话？（今日已完成的会自动跳过）")) return;
+      simulateIntlAccounts({ all: true });
+    });
+  }
+  var btnIntlActiveAdd = document.getElementById("btn-intl-active-add-account");
+  if (btnIntlActiveAdd) {
+    btnIntlActiveAdd.addEventListener("click", function () {
+      showTokenImportModal("intl", false, function () { loadIntlActivity(); });
+    });
+  }
+  var chkIntlActiveAll = document.getElementById("chk-intl-active-select-all");
+  if (chkIntlActiveAll) {
+    chkIntlActiveAll.addEventListener("change", function () {
+      var on = !!this.checked;
+      document.querySelectorAll(".intl-active-cb").forEach(function (cb) { cb.checked = on; });
+      syncIntlActiveButtons();
     });
   }
   document.getElementById("chk-checkin-auto").addEventListener("change", function () {

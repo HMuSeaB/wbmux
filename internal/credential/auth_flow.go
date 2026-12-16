@@ -26,6 +26,11 @@ const (
 	OfficialAuthTokenURL = OfficialBaseURL + "/v2/plugin/auth/token"
 	OfficialAccountURL   = OfficialBaseURL + "/v2/plugin/account"
 
+	// 国内版官方登录/授权网关（与 WorkBuddy Helper 验证过的国内 CLI 授权链路一致）。
+	OfficialCNBaseURL = "https://copilot.tencent.com"
+	OfficialCNDomain  = "copilot.tencent.com"
+	OfficialCNOrigin  = "https://www.codebuddy.cn"
+
 	// CodeLoginPending 官方定义的正在登录中错误码
 	CodeLoginPending = 11217
 
@@ -39,6 +44,10 @@ type LoginFlow struct {
 	AuthURL   string    `json:"authUrl"`
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	// Side 是这次登录写入的档位（cn / intl）。
+	Side variant.ID `json:"side,omitempty"`
+	// Activate 表示登录成功后是否把该账号设为当前活跃账号。
+	Activate bool `json:"-"`
 }
 
 // FlowPollResult 代表轮询登录的结果
@@ -52,11 +61,12 @@ type FlowPollResult struct {
 
 // LoginFlowManager 管理官方拟真登录流程
 type LoginFlowManager struct {
-	mu      sync.RWMutex
-	flows   map[string]*LoginFlow
-	client  *http.Client
-	probe   *variant.Probe
-	baseURL string
+	mu        sync.RWMutex
+	flows     map[string]*LoginFlow
+	client    *http.Client
+	probe     *variant.Probe
+	baseURL   string
+	cnBaseURL string
 }
 
 var (
@@ -158,20 +168,84 @@ type accountResponse struct {
 	} `json:"data"`
 }
 
-// StartLoginFlow 发起官方拟真登录会话，向官方申请 state 和 authUrl
+// StartLoginFlow 发起官方拟真登录会话（国际版，默认登录成功后设为活跃）。
 func (m *LoginFlowManager) StartLoginFlow(ctx context.Context) (*LoginFlow, error) {
-	stateURL := m.getBaseURL() + "/v2/plugin/auth/state?platform=workbuddy-ai"
+	return m.startLoginFlow(ctx, variant.Intl, true)
+}
+
+// StartLoginFlowFor 发起指定档位的官方拟真登录会话。
+// activate=false 时登录成功只纳管到多账号池，不抢占当前活跃账号。
+func (m *LoginFlowManager) StartLoginFlowFor(ctx context.Context, side variant.ID, activate bool) (*LoginFlow, error) {
+	return m.startLoginFlow(ctx, side, activate)
+}
+
+// SetBaseURLForSide 仅供测试：覆盖指定档位的登录网关地址。
+func (m *LoginFlowManager) SetBaseURLForSide(side variant.ID, url string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if side == variant.CN {
+		m.cnBaseURL = strings.TrimRight(url, "/")
+		return
+	}
+	m.baseURL = strings.TrimRight(url, "/")
+}
+
+func (m *LoginFlowManager) baseFor(side variant.ID) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if side == variant.CN {
+		if m.cnBaseURL != "" {
+			return m.cnBaseURL
+		}
+		return OfficialCNBaseURL
+	}
+	if m.baseURL == "" {
+		return OfficialBaseURL
+	}
+	return m.baseURL
+}
+
+func (m *LoginFlowManager) applyLoginHeaders(req *http.Request, side variant.ID) {
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Content-Type", "application/json")
+	origin := OfficialCNOrigin
+	domain := OfficialCNDomain
+	if side != variant.CN {
+		origin = OfficialBaseURL
+		domain = OfficialAuthDomain
+	}
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Referer", origin+"/")
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Set("X-Domain", domain)
+	req.Header.Set("User-Agent", telemetry.UserAgent(""))
+	if side == variant.CN {
+		// 对齐 WorkBuddy Helper 实测可用的国内 CLI 授权头。
+		req.Header.Set("X-Product", "SaaS")
+		req.Header.Set("X-IDE-Type", "WorkBuddy")
+		req.Header.Set("X-IDE-Name", "WorkBuddy")
+		req.Header.Set("X-IDE-Version", "5.8.3")
+		req.Header.Set("x-codebuddy-request", "1")
+	}
+	if devID := telemetry.DeviceID(m.getHomeDir()); devID != "" {
+		req.Header.Set("X-Device-Id", devID)
+	}
+}
+
+func (m *LoginFlowManager) startLoginFlow(ctx context.Context, side variant.ID, activate bool) (*LoginFlow, error) {
+	if side != variant.CN && side != variant.Intl {
+		side = variant.Intl
+	}
+	platform := "workbuddy-ai"
+	if side == variant.CN {
+		platform = "CLI"
+	}
+	stateURL := m.baseFor(side) + "/v2/plugin/auth/state?platform=" + platform
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, stateURL, bytes.NewBufferString("{}"))
 	if err != nil {
 		return nil, fmt.Errorf("创建授权请求失败: %w", err)
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Domain", OfficialAuthDomain)
-	req.Header.Set("User-Agent", telemetry.UserAgent(""))
-	if devID := telemetry.DeviceID(m.getHomeDir()); devID != "" {
-		req.Header.Set("X-Device-Id", devID)
-	}
+	m.applyLoginHeaders(req, side)
 
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -199,6 +273,8 @@ func (m *LoginFlowManager) StartLoginFlow(ctx context.Context) (*LoginFlow, erro
 		AuthURL:   res.Data.AuthURL,
 		CreatedAt: now,
 		ExpiresAt: now.Add(DefaultFlowTimeout),
+		Side:      side,
+		Activate:  activate,
 	}
 
 	m.mu.Lock()
@@ -209,7 +285,7 @@ func (m *LoginFlowManager) StartLoginFlow(ctx context.Context) (*LoginFlow, erro
 	return flow, nil
 }
 
-// PollLoginStatus 轮询指定 state 的官方登录进度
+// PollLoginStatus 轮询指定 state 的官方登录进度（使用发起时记录的档位）。
 func (m *LoginFlowManager) PollLoginStatus(ctx context.Context, state string) (*FlowPollResult, error) {
 	state = strings.TrimSpace(state)
 	if state == "" {
@@ -237,18 +313,18 @@ func (m *LoginFlowManager) PollLoginStatus(ctx context.Context, state string) (*
 		}, nil
 	}
 
+	side := flow.Side
+	if side != variant.CN {
+		side = variant.Intl
+	}
+	base := m.baseFor(side)
 	// 请求官方获取 Token 接口
-	tokenURL := fmt.Sprintf("%s/v2/plugin/auth/token?state=%s", m.getBaseURL(), state)
+	tokenURL := fmt.Sprintf("%s/v2/plugin/auth/token?state=%s", base, state)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenURL, nil)
-
 	if err != nil {
 		return nil, fmt.Errorf("创建轮询请求失败: %w", err)
 	}
-	req.Header.Set("X-Domain", OfficialAuthDomain)
-	req.Header.Set("User-Agent", telemetry.UserAgent(""))
-	if devID := telemetry.DeviceID(m.getHomeDir()); devID != "" {
-		req.Header.Set("X-Device-Id", devID)
-	}
+	m.applyLoginHeaders(req, side)
 
 	resp, err := m.client.Do(req)
 	if err != nil {
@@ -266,8 +342,8 @@ func (m *LoginFlowManager) PollLoginStatus(ctx context.Context, state string) (*
 		return &FlowPollResult{Status: "pending", Message: "解析响应中..."}, nil
 	}
 
-	// 用户还在网页登录中
-	if tokenRes.Code == CodeLoginPending {
+	// 用户还在网页登录中（国际/国内均可能返回 11217，国内另有 1001）
+	if tokenRes.Code == CodeLoginPending || tokenRes.Code == 1001 {
 		return &FlowPollResult{
 			Status:  "pending",
 			Message: "等待用户在浏览器中完成登录...",
@@ -292,21 +368,33 @@ func (m *LoginFlowManager) PollLoginStatus(ctx context.Context, state string) (*
 	}
 
 	// 进一步拉取该 Token 对应的用户详情
-	uid, nickname := m.fetchAccountInfo(ctx, accessToken)
+	uid, nickname := m.fetchAccountInfoFor(ctx, side, base, state, accessToken)
 	if uid == "" {
 		uid = extractUIDFromJWT(accessToken)
 	}
 	if uid == "" {
-		uid = "intl_user"
+		if side == variant.CN {
+			uid = "cn_user"
+		} else {
+			uid = "intl_user"
+		}
 	}
 	if nickname == "" {
-		nickname = "国际版用户"
+		if side == variant.CN {
+			nickname = "国内版用户"
+		} else {
+			nickname = "国际版用户"
+		}
 	}
 
 	// 组装并保存进多账号池
 	domain := tokenRes.Data.Domain
 	if domain == "" {
-		domain = OfficialAuthDomain
+		if side == variant.CN {
+			domain = "www.codebuddy.cn"
+		} else {
+			domain = OfficialAuthDomain
+		}
 	}
 
 	nowMs := time.Now().UnixMilli()
@@ -328,7 +416,7 @@ func (m *LoginFlowManager) PollLoginStatus(ctx context.Context, state string) (*
 		Domain:           domain,
 	}
 
-	saved, err := SaveAccount(m.probe, variant.Intl, acc, true)
+	saved, err := SaveAccount(m.probe, side, acc, flow.Activate)
 	if err != nil {
 		return &FlowPollResult{
 			Status:  "failed",
@@ -342,13 +430,61 @@ func (m *LoginFlowManager) PollLoginStatus(ctx context.Context, state string) (*
 	m.mu.Unlock()
 
 	redacted := saved.Redact()
+	msg := "官方拟真授权成功，账号已纳管到账号池！"
+	if saved.Active {
+		msg = "官方拟真授权成功，已纳管并激活账号！"
+	}
 	return &FlowPollResult{
 		Status:   "success",
-		Message:  "官方拟真授权成功，账号已安全入库并激活！",
+		Message:  msg,
 		Account:  &redacted,
 		Nickname: nickname,
 		UID:      uid,
 	}, nil
+}
+
+// fetchAccountInfoFor 拉取登录账号资料：国内版走 /v2/plugin/login/account，
+// 国际版保持原有 /v2/plugin/account。
+func (m *LoginFlowManager) fetchAccountInfoFor(ctx context.Context, side variant.ID, base, state, token string) (string, string) {
+	if side == variant.CN {
+		accountURL := base + "/v2/plugin/login/account?state=" + url.QueryEscape(state)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, accountURL, nil)
+		if err != nil {
+			return "", ""
+		}
+		m.applyLoginHeaders(req, side)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := m.client.Do(req)
+		if err != nil {
+			return "", ""
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return "", ""
+		}
+		var accRes struct {
+			Code int `json:"code"`
+			Data struct {
+				UID          string `json:"uid"`
+				EnterpriseID string `json:"enterpriseId"`
+				Nickname     string `json:"nickname"`
+				Uin          string `json:"uin"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &accRes); err != nil {
+			return "", ""
+		}
+		if accRes.Code == 0 && accRes.Data.UID != "" {
+			name := accRes.Data.Nickname
+			if name == "" {
+				name = accRes.Data.Uin
+			}
+			return accRes.Data.UID, name
+		}
+		return "", ""
+	}
+	return m.fetchAccountInfo(ctx, token)
 }
 
 // fetchAccountInfo 尝试使用获取到的 accessToken 换取真实用户资料
@@ -358,7 +494,6 @@ func (m *LoginFlowManager) fetchAccountInfo(ctx context.Context, token string) (
 	if err != nil {
 		return "", ""
 	}
-
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-Domain", OfficialAuthDomain)
 	req.Header.Set("User-Agent", telemetry.UserAgent(""))

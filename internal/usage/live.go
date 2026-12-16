@@ -504,6 +504,39 @@ func extractUIDFromJWT(token string) string {
 	return payload.UserID
 }
 
+// FetchAccountLive 用指定账号凭据拉取实时模型清单与积分包。
+// 与 fetchLiveAccount 的区别：不读客户端当前登录态，用于多账号场景下
+// 查看"其他账号"各自可用的模型（供勾选注入主账号桌面端）。
+func FetchAccountLive(id variant.ID, cred credential.Credential) (*LiveAccount, error) {
+	if id != variant.CN && id != variant.Intl {
+		return nil, fmt.Errorf("不支持的档位: %s", id)
+	}
+	if strings.TrimSpace(cred.Token) == "" {
+		return nil, fmt.Errorf("账号凭据里没有可用的令牌")
+	}
+	acc := &LiveAccount{
+		UID:             cred.UID,
+		Nickname:        cred.Nickname,
+		CredKind:        credKindOf(cred),
+		UnsealedBy:      cred.UnsealedBy,
+		HasRefreshToken: strings.TrimSpace(cred.RefreshToken) != "",
+		ExpiresAt:       cred.ExpiresAtMs,
+	}
+	endpoint := liveEndpoint[id]
+	models, promos, err := fetchLiveModels(endpoint, cred, id)
+	if err != nil {
+		return acc, fmt.Errorf("拉取模型清单失败: %w", err)
+	}
+	acc.Models = models
+	acc.Promos = promos
+	acc.OK = true
+	// 积分余量拿不到不致命：模型清单已经拿到。
+	if pkgs, err := fetchLivePackages(endpoint, cred); err == nil {
+		acc.Packages = pkgs
+	}
+	return acc, nil
+}
+
 // fetchLiveAccount 实际拉取一侧的数据。网络错误一律降级成 Err，
 // 不让单侧的失败拖垮整个面板。
 func fetchLiveAccount(probe *variant.Probe, id variant.ID) *LiveAccount {
