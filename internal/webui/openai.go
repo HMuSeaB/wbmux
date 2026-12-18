@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -956,6 +957,9 @@ func (s *Server) aggregateChat(w http.ResponseWriter, upstream io.Reader, starte
 	var served string
 	var finish string
 	var content strings.Builder
+	// 思考链与非流式聚合：上游 SSE 的 reasoning_content 必须保留下来，
+	// 否则客户端走 stream:false 时会丢掉全部思考内容（2026-12-18）。
+	var reasoning strings.Builder
 	var promptTok, completionTok int
 	var credit float64
 	toolCalls := map[int]*toolCallAcc{}
@@ -977,8 +981,10 @@ func (s *Server) aggregateChat(w http.ResponseWriter, upstream io.Reader, starte
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
-					Content   string `json:"content"`
-					ToolCalls []struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					ToolCalls        []struct {
 						Index    *int   `json:"index"`
 						ID       string `json:"id"`
 						Type     string `json:"type"`
@@ -1003,6 +1009,11 @@ func (s *Server) aggregateChat(w http.ResponseWriter, upstream io.Reader, starte
 		}
 		for _, ch := range chunk.Choices {
 			content.WriteString(ch.Delta.Content)
+			if ch.Delta.ReasoningContent != "" {
+				reasoning.WriteString(ch.Delta.ReasoningContent)
+			} else if ch.Delta.Reasoning != "" {
+				reasoning.WriteString(ch.Delta.Reasoning)
+			}
 			if ch.FinishReason != "" {
 				finish = ch.FinishReason
 			}
@@ -1042,6 +1053,9 @@ func (s *Server) aggregateChat(w http.ResponseWriter, upstream io.Reader, starte
 	}
 
 	msg := map[string]any{"role": "assistant", "content": content.String()}
+	if reasoning.Len() > 0 {
+		msg["reasoning_content"] = reasoning.String()
+	}
 	finishReason := "stop"
 	if len(toolOrder) > 0 {
 		calls := make([]map[string]any, 0, len(toolOrder))
@@ -1248,7 +1262,12 @@ func evaluateContextScale(bytesLen int64) contextScale {
 //  3. 可选系统代理（proxiedChatClient）：仅当用户在设置中显式开启 ProxyChatRequests 时才走系统代理，
 //     并享受 netroute 的动态自适应探活保护；
 //  4. Client.Timeout 设为 0（无整体硬截断），生命周期完全由 req.Context() 控制；
-//  5. ResponseHeaderTimeout 设为 300s（允许长深度思考），并共享 KeepAlive 长连接池。
+//  5. ResponseHeaderTimeout 设为 300s（允许长深度思考）；
+//  6. **禁用 HTTP/2 且不复用长连接**（每请求新建连接）。上游 /v2/chat/completions 是长时 SSE 流式接口，
+//     一旦某次请求被调用方取消或上游异常断流，HTTP/2 连接可能进入"TCP 还在、对端不再回帧"的半死状态，
+//     而 Go 的 HTTP/2 连接池仍会把后续请求复用到这条连接上，导致之后所有转发请求都卡死，直到 300s
+//     后报 `http2: timeout awaiting response headers`（同进程内新建连接的探测请求始终正常，即为此症）。
+//     改用 HTTP/1.1 + 每请求新建连接后，各次流式请求彼此隔离，坏连接不会被复用。
 var (
 	directChatClient  = newDirectChatClient()
 	proxiedChatClient = newProxiedChatClient()
@@ -1257,26 +1276,32 @@ var (
 	customChatClient  *http.Client
 )
 
-func newDirectChatClient() *http.Client {
-	t := &http.Transport{
-		Proxy:                 nil, // 显式直连，绝不走任何环境变量或系统代理
+// newChatTransport 构造转发专用的 HTTP/1.1 短连接 Transport，详见上方第 6 条说明。
+func newChatTransport(proxy func(*http.Request) (*url.URL, error)) *http.Transport {
+	return &http.Transport{
+		Proxy:                 proxy,
 		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   20,
-		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
+		DisableKeepAlives:     true,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: time.Second,
 		ResponseHeaderTimeout: 300 * time.Second,
 	}
+}
+
+func newDirectChatClient() *http.Client {
 	return &http.Client{
 		Timeout:   0,
-		Transport: t,
+		Transport: newChatTransport(nil),
 	}
 }
 
 func newProxiedChatClient() *http.Client {
 	t := netroute.Transport()
+	t.ForceAttemptHTTP2 = false
+	t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	t.DisableKeepAlives = true
 	t.ResponseHeaderTimeout = 300 * time.Second
 	return &http.Client{
 		Timeout:   0,
@@ -1291,21 +1316,10 @@ func getCustomChatClient(u *url.URL) *http.Client {
 	if customChatClient != nil && customChatURL == str {
 		return customChatClient
 	}
-	t := &http.Transport{
-		Proxy:                 http.ProxyURL(u),
-		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   20,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: time.Second,
-		ResponseHeaderTimeout: 300 * time.Second,
-	}
 	customChatURL = str
 	customChatClient = &http.Client{
 		Timeout:   0,
-		Transport: t,
+		Transport: newChatTransport(http.ProxyURL(u)),
 	}
 	return customChatClient
 }

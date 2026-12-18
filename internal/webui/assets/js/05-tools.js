@@ -365,6 +365,85 @@
       });
   }
 
+  // runAccountFreeProbe 逐账号测试账号池里全部账号（国内 + 国际）当前限免模型的
+  // 连通性：每个限免模型发一条最小消息，结果按账号 / 模型在 hero 卡片下方逐条展示。
+  function runAccountFreeProbe() {
+    var box = document.getElementById("probe-body");
+    var btn = document.getElementById("btn-probe-free-accounts");
+    if (!box) return;
+    clear(box);
+    box.appendChild(el("div", { class: "hint",
+      text: "正在逐账号测试全部账号当前限免模型的连通性（并发探测中，遇到超时可能需要几十秒）…" }));
+    if (btn) btn.disabled = true;
+    api("/api/accounts/probe-free", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    }).then(function (res) {
+      clear(box);
+      var accounts = res.accounts || [];
+      var sum = res.summary || {};
+      if (!accounts.length) {
+        box.appendChild(el("div", { class: "hint",
+          text: "账号池为空：请先在概览或账号管理里添加账号。" }));
+        return;
+      }
+      var hasFail = (sum.failCount || 0) > 0 || (sum.accountFail || 0) > 0;
+      box.appendChild(el("div", {
+        class: "note " + (hasFail ? "warn" : "ok"),
+        style: "margin:4px 0",
+        text: "共测试 " + (sum.accountCount || accounts.length) + " 个账号 · " +
+          (sum.freeModels || 0) + " 个限免模型：" +
+          (sum.okCount || 0) + " 可用 / " + (sum.failCount || 0) + " 不可用" +
+          ((sum.accountFail || 0) > 0 ? " · " + sum.accountFail + " 个账号读取失败" : "")
+      }));
+      accounts.forEach(function (a) {
+        var name = a.nickname || a.uid || a.id;
+        var head = "【" + sideLabel(a.side) + "】" + name + (a.isMain ? "（主账号）" : "");
+        if (!a.ok) {
+          box.appendChild(el("div", { class: "note bad", style: "margin:4px 0",
+            text: "× " + head + "：读取模型清单失败 — " + (a.err || "未知错误") }));
+          return;
+        }
+        if (!a.models || !a.models.length) {
+          box.appendChild(el("div", { class: "note warn", style: "margin:4px 0",
+            text: "· " + head + "：当前无限免文本模型（跳过）" }));
+          return;
+        }
+        var allOK = (a.failCount || 0) === 0;
+        box.appendChild(el("div", {
+          class: "note " + (allOK ? "ok" : "bad"),
+          style: "margin:4px 0",
+          text: (allOK ? "√ " : "× ") + head + "：限免连通 " + (a.okCount || 0) + "/" + a.models.length + " 个可用"
+        }));
+        a.models.forEach(function (m) {
+          if (m.ok) {
+            var detail = "√ " + (m.name || m.id) +
+              (m.served && m.served !== m.id ? "（实际服务：" + m.served + "）" : "") +
+              " · 耗时 " + (m.latencyMs || 0) + "ms" +
+              " · 消耗 " + (m.credit || 0).toFixed(2) + " 积分" +
+              " · " + (m.promptTokens || 0) + "+" + (m.completionTokens || 0) + " tokens";
+            box.appendChild(el("div", { class: "hint", style: "margin:2px 0 4px 14px", text: detail }));
+            if (m.reply) {
+              box.appendChild(el("div", { class: "hint", style: "margin:0 0 4px 14px", text: "回复：" + m.reply }));
+            }
+          } else {
+            box.appendChild(el("div", {
+              class: "note bad",
+              style: "margin:2px 0 4px 14px;padding:6px 9px;font-size:11.5px",
+              text: "× " + (m.name ? m.name + " (" + m.id + ")" : m.id) + "：" + (m.err || "不可用")
+            }));
+          }
+        });
+      });
+    }).catch(function (e) {
+      clear(box);
+      box.appendChild(el("div", { class: "note bad", text: "测试失败：" + e.message }));
+    }).then(function () {
+      if (btn) btn.disabled = false;
+    });
+  }
+
   function runInject() {
     if (busy) return;
     busy = true;
@@ -381,7 +460,7 @@
       toast("注入失败：" + e.message, "bad");
     }).then(function () {
       busy = false;
-      if (btn) { btn.disabled = false; btn.innerHTML = ICO("up", "ico-sm") + "一键注入免费模型到国内端"; }
+      if (btn) { btn.disabled = false; btn.innerHTML = ICO("up", "ico-sm") + "同步已选模型到国内端"; }
     });
   }
 

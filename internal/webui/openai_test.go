@@ -2,11 +2,14 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -588,7 +591,7 @@ func TestChatRoutesToBYOKProvider(t *testing.T) {
 // 1. 剥离 wbmux-cn- 前缀
 // 2. 打到 domesticEndpoint 提供的地址
 // 3. 携带国内鉴权凭据 (Authorization: Bearer <cn-token>, X-User-Id: <cn-uid>)
-// 4. 携带国内通用头 (X-Product: workbuddy 等) 与渠道校验身份头
+// 4. 携带国内通用头 (X-Product: SaaS、新版 WorkBuddy UA 等) 与渠道校验身份头
 // 5. 正确透传上游响应
 func TestChatForwardsToDomesticBackend(t *testing.T) {
 	var gotBody map[string]any
@@ -647,8 +650,8 @@ func TestChatForwardsToDomesticBackend(t *testing.T) {
 	if gotUID != "cn-user-888" {
 		t.Errorf("应带上国内 X-User-Id，得到 %q", gotUID)
 	}
-	if gotProduct != "workbuddy" {
-		t.Errorf("应带上国内 X-Product: workbuddy，得到 %q", gotProduct)
+	if gotProduct != "SaaS" {
+		t.Errorf("应带上国内 X-Product: SaaS，得到 %q", gotProduct)
 	}
 	if gotConvID == "" {
 		t.Errorf("应补齐渠道校验身份头 X-Conversation-Id")
@@ -1049,6 +1052,143 @@ func TestModelBusyRetryExhausted(t *testing.T) {
 	}
 }
 
+// TestTransportRetryEOFSuccess 验证上游在返回响应头前直接断开（EOF）时，
+// 网关会新建连接自动重发并最终返回 200，而不是直接回 502。
+func TestTransportRetryEOFSuccess(t *testing.T) {
+	origDelays := transportRetryDelays
+	transportRetryDelays = []time.Duration{2 * time.Millisecond, 2 * time.Millisecond}
+	defer func() { transportRetryDelays = origDelays }()
+
+	reqCount := 0
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCount++
+		_, _ = io.ReadAll(r.Body)
+		if reqCount == 1 {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Errorf("测试服务器不支持 Hijack")
+				return
+			}
+			conn, _, err := hj.Hijack()
+			if err == nil {
+				_ = conn.Close() // 不写任何响应直接断开，模拟上游 EOF
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"model\":\"eof-model\",\"choices\":[{\"delta\":{\"content\":\"hello after eof retry\"}}]}\n\n"+
+			"data: [DONE]\n\n")
+	}))
+	defer vendor.Close()
+
+	restore := config.SetRoot(t.TempDir())
+	defer restore()
+	cfg := config.Config{Providers: []config.Provider{{
+		ID:      "p-eof",
+		Name:    "EOFTest",
+		BaseURL: vendor.URL + "/v1/chat/completions",
+		APIKey:  "sk-test",
+		Models:  []string{"eof-model"},
+	}}}
+	if err := config.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	srv, err := New(Options{Token: "test-token", Probe: &variant.Probe{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"custom-local:wbmux-byok-p-eof-eof-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	rec := httptest.NewRecorder()
+	srv.handleOpenAIChat(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("EOF 重试后应返回 200，实际返回 %d: %s", rec.Code, rec.Body.String())
+	}
+	if reqCount != 2 {
+		t.Errorf("期望首连 EOF + 重试成功共 2 次请求，实际发了 %d 次", reqCount)
+	}
+	if !strings.Contains(rec.Body.String(), "hello after eof retry") {
+		t.Errorf("响应体应包含重试成功的流式正文，实际为: %s", rec.Body.String())
+	}
+}
+
+// TestTransportRetryEOFExhausted 验证持续 EOF 时按阶梯重试耗尽后如实回 502。
+func TestTransportRetryEOFExhausted(t *testing.T) {
+	origDelays := transportRetryDelays
+	transportRetryDelays = []time.Duration{2 * time.Millisecond, 2 * time.Millisecond}
+	defer func() { transportRetryDelays = origDelays }()
+
+	reqCount := 0
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCount++
+		_, _ = io.ReadAll(r.Body)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("测试服务器不支持 Hijack")
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer vendor.Close()
+
+	restore := config.SetRoot(t.TempDir())
+	defer restore()
+	cfg := config.Config{Providers: []config.Provider{{
+		ID:      "p-eof2",
+		Name:    "EOFTest2",
+		BaseURL: vendor.URL + "/v1/chat/completions",
+		APIKey:  "sk-test",
+		Models:  []string{"eof-model2"},
+	}}}
+	if err := config.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	srv, err := New(Options{Token: "test-token", Probe: &variant.Probe{}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"custom-local:wbmux-byok-p-eof2-eof-model2","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	rec := httptest.NewRecorder()
+	srv.handleOpenAIChat(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("持续 EOF 重试耗尽后应返回 502，实际为 %d", rec.Code)
+	}
+	if reqCount != 3 {
+		t.Errorf("期望初始 1 次 + 重试 2 次 = 3 次请求，实际发了 %d 次", reqCount)
+	}
+	if !strings.Contains(rec.Body.String(), "上游请求失败") {
+		t.Errorf("502 响应应包含上游请求失败说明，实际为: %s", rec.Body.String())
+	}
+}
+
+func TestIsRetryableTransportError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"EOF", io.EOF, true},
+		{"unexpected EOF", io.ErrUnexpectedEOF, true},
+		{"connection reset", errors.New("read tcp: connection reset by peer"), true},
+		{"wrapped EOF", fmt.Errorf("Post \"https://x\": %w", io.EOF), true},
+		{"context canceled", context.Canceled, false},
+		{"invalid JSON", errors.New("invalid character"), false},
+	}
+	for _, c := range cases {
+		if got := isRetryableTransportError(c.err); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestCalcModelBusyBackoff 验证自适应退避与动态微抖动
 func TestCalcModelBusyBackoff(t *testing.T) {
 	// 1. 微小基准时（测试模式）不放大
@@ -1163,6 +1303,48 @@ func TestProbeHTTPClientProxyDispatch(t *testing.T) {
 	proxyURL, err := trCustom.Proxy(req)
 	if err != nil || proxyURL == nil || proxyURL.Host != "127.0.0.1:7890" {
 		t.Errorf("期望代理到 127.0.0.1:7890，得到 %v (err=%v)", proxyURL, err)
+	}
+}
+
+// TestChatClientsDisableH2AndKeepAlives 回归测试：转发专用客户端必须禁用 HTTP/2
+// 且不复用长连接（DisableKeepAlives）。否则上游 SSE 长连接一旦半死，后续请求会被
+// 连接池复用到坏连接上，表现为所有转发请求一直等待、300s 后才报
+// "http2: timeout awaiting response headers"。
+func TestChatClientsDisableH2AndKeepAlives(t *testing.T) {
+	check := func(name string, c *http.Client, wantProxy bool) {
+		t.Helper()
+		tr, ok := c.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("%s: 期望 *http.Transport，得到 %T", name, c.Transport)
+		}
+		if !tr.DisableKeepAlives {
+			t.Errorf("%s: DisableKeepAlives 必须为 true（每请求新建连接，避免复用半死连接）", name)
+		}
+		if tr.ForceAttemptHTTP2 {
+			t.Errorf("%s: ForceAttemptHTTP2 必须为 false", name)
+		}
+		if tr.TLSNextProto == nil {
+			t.Errorf("%s: TLSNextProto 必须为非 nil 空表以禁用 HTTP/2 升级", name)
+		} else if len(tr.TLSNextProto) != 0 {
+			t.Errorf("%s: TLSNextProto 必须为空表，实际 %d 项", name, len(tr.TLSNextProto))
+		}
+		if (tr.Proxy != nil) != wantProxy {
+			t.Errorf("%s: Proxy 是否配置期望 %v，实际 %v", name, wantProxy, tr.Proxy != nil)
+		}
+		if tr.ResponseHeaderTimeout != 300*time.Second {
+			t.Errorf("%s: ResponseHeaderTimeout 期望 300s，得到 %v", name, tr.ResponseHeaderTimeout)
+		}
+	}
+
+	check("directChatClient", directChatClient, false)
+	check("proxiedChatClient", proxiedChatClient, true)
+
+	u, _ := url.Parse("http://127.0.0.1:7890")
+	check("customChatClient", getCustomChatClient(u), true)
+	req, _ := http.NewRequest("GET", "https://api.example.com", nil)
+	got, err := customChatClient.Transport.(*http.Transport).Proxy(req)
+	if err != nil || got == nil || got.String() != "http://127.0.0.1:7890" {
+		t.Errorf("customChatClient 代理地址期望 http://127.0.0.1:7890，得到 %v (err=%v)", got, err)
 	}
 }
 

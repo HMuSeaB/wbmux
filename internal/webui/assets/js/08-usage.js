@@ -1950,6 +1950,42 @@
     return details;
   }
 
+  // buildOverviewAccountModelsFold 概览页国内版卡片里的「多账号选择注入模型到主账号」：
+  // 与提供方页的「所有账号模型 → 主账号桌面端」面板共用状态与接口
+  // （03-providers.js 的 loadAccountModels / renderAccountModels / refreshAcctModelUI）。
+  function buildOverviewAccountModelsFold() {
+    var refreshBtn = el("button", {
+      class: "ghost",
+      id: "btn-ov-acct-models-refresh",
+      style: "padding:3px 9px;font-size:11px;height:auto",
+      text: "刷新账号模型",
+      title: "重新读取账号池所有账号的实时模型清单"
+    });
+    var injectBtn = el("button", {
+      class: "primary",
+      id: "btn-ov-acct-models-inject",
+      style: "padding:3px 9px;font-size:11px;height:auto",
+      text: "保存勾选并注入主账号",
+      title: "把已勾选的账号模型保存并注入国内主账号桌面端（重启客户端生效）"
+    });
+    injectBtn.disabled = true;
+    refreshBtn.addEventListener("click", function () { loadAccountModels(true); });
+    injectBtn.addEventListener("click", function () { injectAccountModels(); });
+    return el("details", { class: "fold", id: "ov-acct-models-fold", style: "margin:4px 0 0" }, [
+      el("summary", { id: "ov-acct-models-summary", style: "font-size:12px;color:var(--ink-3)", text: "多账号选择注入模型到主账号（读取中…）" }),
+      el("div", { style: "padding:8px 0 2px" }, [
+        el("div", {
+          class: "hint",
+          style: "margin:0 0 8px;font-size:11.5px;line-height:1.55",
+          text: "勾选账号池里任意账号（国内 / 国际，含主账号，可多选账号与模型）的模型，点「保存勾选并注入主账号」后以 wbmux-acct- 前缀写入国内主账号桌面端 models.json；请求按该账号自身凭据转发，消耗模型所属账号的额度（重启客户端生效）。"
+        }),
+        el("div", { class: "row", style: "margin:0 0 6px;gap:6px;flex-wrap:wrap" }, [refreshBtn, injectBtn]),
+        el("div", { class: "hint", id: "ov-acct-models-note", style: "font-size:11px;margin:0 0 8px" }),
+        el("div", { id: "ov-acct-models-body" })
+      ])
+    ]);
+  }
+
   function renderUsage() {
     var box = document.getElementById("usage-body");
     var note = document.getElementById("usage-note");
@@ -2086,7 +2122,11 @@
           style: "padding:3px 10px;font-size:11.5px;white-space:nowrap;color:var(--accent);border-color:rgba(var(--accent-rgb),0.35)",
           text: "＋ 添加账号",
           title: "添加国内版账号到多账号池（不抢占当前主账号）",
-          onclick: function () { showTokenImportModal("cn", false); }
+          onclick: function () {
+            showTokenImportModal("cn", false, function () {
+              if (typeof loadAccountModels === "function") loadAccountModels(true);
+            });
+          }
         }),
         el("button", {
           class: "ghost",
@@ -2156,6 +2196,9 @@
     cnCheckinSec.appendChild(btnCheckinAction);
     cnCard.appendChild(cnCheckinSec);
 
+    // 多账号选择注入模型到主账号（与提供方页共用同一份状态与接口）
+    cnCard.appendChild(buildOverviewAccountModelsFold());
+
     // 国内模型库概览折叠
     var cnRawModels = (cnLv.ok && cnLv.models && cnLv.models.length) ? cnLv.models : (rates["cn"] || []);
     if (cnRawModels.length) {
@@ -2190,7 +2233,11 @@
           style: "padding:3px 10px;font-size:11.5px;white-space:nowrap;color:var(--accent);border-color:rgba(var(--accent-rgb),0.35)",
           text: "＋ 添加账号",
           title: "添加国际版账号到多账号池（不抢占当前主账号）",
-          onclick: function () { showTokenImportModal("intl", false); }
+          onclick: function () {
+            showTokenImportModal("intl", false, function () {
+              if (typeof loadAccountModels === "function") loadAccountModels(true);
+            });
+          }
         }),
         el("button", {
           class: "ghost",
@@ -2497,6 +2544,13 @@
     grid.appendChild(intlCard);
 
     box.appendChild(grid);
+
+    // 概览页的多账号模型面板：已有清单就按当前状态重绘（保留未保存勾选），否则拉一次。
+    if (typeof renderAccountModels === "function" && typeof acctModelsData !== "undefined" && acctModelsData) {
+      renderAccountModels(acctModelsData);
+    } else if (typeof loadAccountModels === "function") {
+      loadAccountModels(false);
+    }
 
     // ③ 本地 OpenAI 兼容接口卡片 (API Card)
     var apiCard = el("div", { class: "api-card" });

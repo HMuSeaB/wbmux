@@ -11,6 +11,8 @@
     });
   }
   document.getElementById("btn-probe").addEventListener("click", runProbe);
+  var btnProbeFreeAccounts = document.getElementById("btn-probe-free-accounts");
+  if (btnProbeFreeAccounts) btnProbeFreeAccounts.addEventListener("click", runAccountFreeProbe);
   document.getElementById("btn-inject").addEventListener("click", runInject);
   var btnInjectCN = document.getElementById("btn-inject-cn-intl");
   if (btnInjectCN) btnInjectCN.addEventListener("click", runInjectCNToIntl);

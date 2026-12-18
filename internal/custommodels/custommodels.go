@@ -277,9 +277,9 @@ func syncCore(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, pr
 			// 都是 supportsToolCall=true。
 			"supportsToolCall": m.Tools,
 			"supportsImages":   m.Images,
-			// 思考类开关官方配置里没有对应字段，不猜，一律 false。
-			"supportsReasoning": false,
 		}
+		// 思考能力也照抄官方配置，不能一律写 false（见 applyReasoningFields）。
+		applyReasoningFields(entry, m)
 		// 上限缺省就别写：客户端对缺失字段有自己的兜底，而写个 0 会被当成"上限为零"。
 		// 当官方有明确上下文上限时（如 deepseek 的 1M），注入结构化阶梯 contextWindow 对象。
 		// 客户端 (resolveEffectiveContextBudget) 严格要求 contextWindow 包含 supportedLengths（且长度 >= 2）
@@ -436,6 +436,30 @@ func syncCore(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, pr
 	return added, nil
 }
 
+// applyReasoningFields 把官方模型的思考能力照抄进注入条目。
+//
+// 客户端 configureThinkingSettings() 见到 supportsReasoning=false 会直接
+// 删掉 modelSettings.reasoning，请求体既不带 reasoning_effort 也不带
+// reasoning_summary；DeepSeek-V4.1-Flash 这类推理模型因此跑在非思考模式，
+// 只会机械地一轮轮发 Bash 调用、做完也不停（2026-12-18 实测：注入条目
+// 63 轮循环且 reasoning_tokens 全为 0，原生模型同任务正常思考并收敛）。
+func applyReasoningFields(entry map[string]any, m usage.LiveModel) {
+	if !m.SupportsReasoning {
+		entry["supportsReasoning"] = false
+		return
+	}
+	entry["supportsReasoning"] = true
+	if m.OnlyReasoning {
+		entry["onlyReasoning"] = true
+	}
+	if len(m.Reasoning) > 0 {
+		var reasoning any
+		if json.Unmarshal(m.Reasoning, &reasoning) == nil && reasoning != nil {
+			entry["reasoning"] = reasoning
+		}
+	}
+}
+
 // buildLiveModelEntry 按国际模型条目的同款字段表生成一个自定义模型条目。
 func buildLiveModelEntry(entryID, label string, m usage.LiveModel, chatURL, apiKey string) map[string]any {
 	ctxTokens := m.Ctx
@@ -452,8 +476,8 @@ func buildLiveModelEntry(entryID, label string, m usage.LiveModel, chatURL, apiK
 		"onlyReasoning":     false,
 		"supportsToolCall":  m.Tools,
 		"supportsImages":    m.Images,
-		"supportsReasoning": false,
 	}
+	applyReasoningFields(entry, m)
 	if m.Ctx > 0 {
 		entry["maxInputTokens"] = m.Ctx
 		if m.ContextWindow != nil && len(m.ContextWindow.SupportedLengths) >= 2 {
@@ -841,8 +865,8 @@ func SyncCNIntoIntl(modelsJSONPath, chatURL, apiKey string, cnModels []usage.Liv
 			"onlyReasoning":     false,
 			"supportsToolCall":  m.Tools,
 			"supportsImages":    m.Images,
-			"supportsReasoning": false,
 		}
+		applyReasoningFields(entry, m)
 		entry["maxInputTokens"] = ctxTokens
 		if def := models.FindByID(m.ID); def != nil && len(def.SupportedLengths) >= 2 {
 			entry["contextWindow"] = def.ContextWindowDoc()

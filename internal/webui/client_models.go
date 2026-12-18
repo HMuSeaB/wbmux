@@ -13,18 +13,13 @@ import (
 	"github.com/HMuSeaB/wbmux/internal/variant"
 )
 
-// handleInjectCustomModels 把 wbmux 能提供的模型注入国内客户端的自定义
-// 模型清单：国际限时免费模型（经代理转发、扣国际额度）+ 自备提供方（BYOK），
-// 实现"国内壳子里无缝用别的模型"。
+// handleInjectCustomModels 把当前**用户手动勾选**的模型同步注入国内客户端
+// 自定义模型清单：自选的国际模型 + 其他账号勾选的模型 + 自备提供方（BYOK）。
+// 不再自动勾选/注入任何限免模型，避免与账号池条目重复。
 func (s *Server) handleInjectCustomModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
 		return
-	}
-	// 顶部「一键注入免费模型到国内端」也覆盖账号池里所有国际版账号：先按各
-	// 账号当前的限免清单更新勾选（读取失败的账号保留原勾选），再统一同步注入。
-	if _, _, selErr := s.selectFreeModelsForSide(variant.Intl, false); selErr != nil {
-		s.note(ProxyLogEntry{Level: "warn", Text: "一键注入：整理国际账号限免模型失败：" + compactError(selErr.Error())})
 	}
 	added, note, err := s.syncInto()
 	if err != nil {
@@ -268,14 +263,23 @@ func (s *Server) handleCNModelSelection(w http.ResponseWriter, r *http.Request) 
 // syncInto 把当前能提供的模型写进国内客户端的清单，返回注入条数与一句
 // 给用户看的话。
 //
-// 来源：国际侧免费/自选模型 + 自备提供方（BYOK）。互相独立，国际侧凭据不可用时
-// 仍然要注入自备提供方的模型。
+// 来源：用户手动勾选的国际模型 + 其他账号手动勾选的模型 + 自备提供方（BYOK）。
+// 不再自动注入国际限免模型：账号池的模型统一走"手动勾选 → 保存注入"，
+// 避免国际免费条目与多国际账号条目重复。互相独立，国际侧凭据不可用时
+// 仍然要注入账号模型与自备提供方的模型。
 func (s *Server) syncInto() (int, string, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		// 设置读不动只影响 BYOK 那部分，不该挡住国际侧的注入。
 		s.note(ProxyLogEntry{Level: "bad", Text: "读取设置失败（自备提供方将不注入）：" + compactError(err.Error())})
 		cfg = config.Config{}
+	}
+
+	selectedSet := make(map[string]bool, len(cfg.SelectedIntlModels))
+	for _, id := range cfg.SelectedIntlModels {
+		if clean := strings.ToLower(strings.TrimSpace(id)); clean != "" {
+			selectedSet[clean] = true
+		}
 	}
 
 	var intlErr string
@@ -287,7 +291,12 @@ func (s *Server) syncInto() (int, string, error) {
 		accounts = usage.LiveAccounts(s.probe())
 	}
 	if live := accounts[string(variant.Intl)]; live != nil && live.OK {
-		intl = live.Models
+		// 只保留用户明确勾选的国际模型（selectedSet），限免模型不再自动注入。
+		for _, m := range live.Models {
+			if selectedSet[strings.ToLower(strings.TrimSpace(m.ID))] {
+				intl = append(intl, m)
+			}
+		}
 	} else if live != nil && live.Err != "" {
 		intlErr = live.Err
 	} else {
@@ -311,13 +320,6 @@ func (s *Server) syncInto() (int, string, error) {
 	added, err := custommodels.SyncWithAccounts(path, base, s.token, intl, cfg.Providers, cfg.SelectedIntlModels, accountGroups)
 	if err != nil {
 		return 0, "", err
-	}
-
-	selectedSet := make(map[string]bool, len(cfg.SelectedIntlModels))
-	for _, id := range cfg.SelectedIntlModels {
-		if clean := strings.ToLower(strings.TrimSpace(id)); clean != "" {
-			selectedSet[clean] = true
-		}
 	}
 
 	free := 0
@@ -360,9 +362,9 @@ func (s *Server) syncInto() (int, string, error) {
 	if len(rateLimitedWarn) > 0 {
 		parts += "；注：" + strings.Join(rateLimitedWarn, "、") + " 刚才曾有上游频控，网关已配备自动故障转移守护"
 	}
-	if added == free {
-		// 一个自有模型都没注入：多半是还没建卡片，顺带提一句入口在哪。
-		parts += "。想接自己的 key：侧边栏「提供方」页"
+	if added == 0 && own == 0 && acctCount == 0 {
+		// 一个模型都没注入：提示去手动勾选或建卡片。
+		parts += "。请在「所有账号模型 → 主账号桌面端」手动勾选模型后保存注入；想接自己的 key：侧边栏「提供方」页"
 	}
 	parts += "。重启国内客户端后在模型选择器里可见"
 	return added, parts, nil

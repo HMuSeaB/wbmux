@@ -21,7 +21,9 @@ func TestSyncWithAccountsInjectsSelectedModels(t *testing.T) {
 		AccountID:   "acc_spare-1",
 		AccountName: "备用号",
 		Models: []usage.LiveModel{
-			{ID: "deepseek-v4.1-flash", Name: "Deepseek-V4.1-Flash", Tools: true, Images: true, Ctx: 1000000, MaxOutput: 64000},
+			{ID: "deepseek-v4.1-flash", Name: "Deepseek-V4.1-Flash", Tools: true, Images: true, Ctx: 1000000, MaxOutput: 64000,
+				SupportsReasoning: true, OnlyReasoning: true,
+				Reasoning: json.RawMessage(`{"canDisableThinking":true,"defaultEffort":"high","summary":"auto","supportedEfforts":["low","high","max"]}`)},
 			{ID: "not-selected", Name: "Not Selected", Tools: true, Images: false, Ctx: 128000},
 		},
 		Selected: []string{"deepseek-v4.1-flash"},
@@ -58,6 +60,12 @@ func TestSyncWithAccountsInjectsSelectedModels(t *testing.T) {
 	}
 	if got["supportsToolCall"] != true || got["supportsImages"] != true {
 		t.Errorf("能力开关应照抄模型元数据: %v", got)
+	}
+	if got["supportsReasoning"] != true || got["onlyReasoning"] != true {
+		t.Errorf("账号路由条目必须带思考能力，否则推理模型不思考: %v", got)
+	}
+	if reasoning, ok := got["reasoning"].(map[string]any); !ok || reasoning["defaultEffort"] != "high" {
+		t.Errorf("reasoning 对象应原样带出: %v", got["reasoning"])
 	}
 	if got["maxInputTokens"] != float64(1000000) || got["maxOutputTokens"] != float64(64000) {
 		t.Errorf("上下文上限应照抄模型元数据: %v", got)

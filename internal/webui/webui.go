@@ -168,6 +168,8 @@ type Server struct {
 	liveAccountsFn     func(*variant.Probe) map[string]*usage.LiveAccount
 	// accountLiveFn 覆盖“按账号拉取实时模型清单”（其他账号模型路由用）。
 	accountLiveFn func(variant.ID, credential.Account, bool) (*usage.LiveAccount, error)
+	// freeProbeFn 覆盖“用指定账号凭据测试单个免费模型连通性”。
+	freeProbeFn func(string, variant.ID, credential.Credential, string) usage.FreeModelProbeResult
 	// logPathFn 覆盖"日志文件在哪"。quotalive.go 启动时会从日志尾部恢复
 	// 限流状态（进程重启后内存里那份就没了，而模型可能还被限着）。
 	logPathFn func() string
@@ -447,8 +449,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/accounts/refresh", s.guard(s.handleAccountRefresh))
 	mux.HandleFunc("/api/accounts/models", s.guard(s.handleAccountModels))
 	mux.HandleFunc("/api/accounts/model-selection", s.guard(s.handleAccountModelSelection))
-	mux.HandleFunc("/api/accounts/inject-free-models", s.guard(s.handleAccountModelInjectFree))
 	mux.HandleFunc("/api/accounts/quota", s.guard(s.handleAccountsQuota))
+	mux.HandleFunc("/api/accounts/probe-free", s.guard(s.handleAccountsProbeFree))
 	mux.HandleFunc("/api/auth/start", s.guard(s.handleAuthStart))
 	mux.HandleFunc("/api/auth/poll", s.guard(s.handleAuthPoll))
 	mux.HandleFunc("/api/auth/web-login", s.guard(s.handleAuthWebLogin))

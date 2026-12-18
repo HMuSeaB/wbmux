@@ -2,7 +2,6 @@ package webui
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -440,25 +439,6 @@ func (s *Server) cleanupAccountEntriesIfNoSelection() {
 	_, _ = custommodels.RemoveAccountEntries(path)
 }
 
-// sideDisplayName 返回界面/日志用的侧别名称。
-func sideDisplayName(side variant.ID) string {
-	if side == variant.CN {
-		return "国内版"
-	}
-	return "国际版"
-}
-
-// accountFreeInjectView 是一键注入免费模型时单个账号的处理结果。
-type accountFreeInjectView struct {
-	Side     string   `json:"side"`
-	ID       string   `json:"id"`
-	Nickname string   `json:"nickname,omitempty"`
-	OK       bool     `json:"ok"`
-	Err      string   `json:"err,omitempty"`
-	Free     []string `json:"free,omitempty"`
-	Selected []string `json:"selected,omitempty"`
-}
-
 // freeTextModelIDs 从实时模型清单里挑出当前限免、非媒体、未锁档位的文本模型。
 func freeTextModelIDs(models []usage.LiveModel) []string {
 	var out []string
@@ -470,138 +450,4 @@ func freeTextModelIDs(models []usage.LiveModel) []string {
 		out = append(out, id)
 	}
 	return cleanModelList(out)
-}
-
-// selectFreeModelsForSide 读取指定侧所有账号的实时模型，把各自当前限免的
-// 文本模型写进配置勾选：读取成功的账号以“当前限免清单”整体替换原有勾选
-// （避免活动下线后旧的免费模型残留成计费模型）；读取失败的账号保留原勾选。
-// 返回每个账号的处理结果以及本轮是否有账号勾选被更新。
-func (s *Server) selectFreeModelsForSide(side variant.ID, refresh bool) ([]accountFreeInjectView, bool, error) {
-	accounts, err := credential.ListAccounts(s.probe(), side)
-	if err != nil {
-		return nil, false, err
-	}
-	views := make([]accountFreeInjectView, 0, len(accounts))
-	updates := make(map[string][]string, len(accounts))
-	for _, acc := range accounts {
-		v := accountFreeInjectView{
-			Side:     string(side),
-			ID:       acc.ID,
-			Nickname: nonEmpty(acc.Nickname, acc.UID, acc.ID),
-		}
-		live, lerr := s.accountLive(side, acc, refresh)
-		if lerr != nil || live == nil || !live.OK {
-			msg := "凭据不可用或网络异常"
-			if lerr != nil {
-				msg = lerr.Error()
-			} else if live != nil && strings.TrimSpace(live.Err) != "" {
-				msg = live.Err
-			}
-			v.Err = msg
-			views = append(views, v)
-			continue
-		}
-		free := freeTextModelIDs(live.Models)
-		v.OK = true
-		v.Free = free
-		v.Selected = free
-		updates[accountCacheKey(side, acc.ID)] = free
-		views = append(views, v)
-	}
-	if len(updates) == 0 {
-		return views, false, nil
-	}
-	if err := s.updateConfig(func(cfg *config.Config) error {
-		for key, sel := range updates {
-			if len(sel) == 0 {
-				delete(cfg.AccountModelSelections, key)
-				continue
-			}
-			if cfg.AccountModelSelections == nil {
-				cfg.AccountModelSelections = make(map[string][]string)
-			}
-			cfg.AccountModelSelections[key] = sel
-		}
-		return nil
-	}); err != nil {
-		return views, false, err
-	}
-	return views, true, nil
-}
-
-// handleAccountModelInjectFree 一键把某一侧（默认国际版）所有账号当前限免的
-// 文本模型勾选并注入国内主账号桌面端。
-// POST /api/accounts/inject-free-models，body 可空或 {"side":"intl","refresh":true}。
-func (s *Server) handleAccountModelInjectFree(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
-		return
-	}
-	var req struct {
-		Side    string `json:"side"`
-		Refresh bool   `json:"refresh"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil && err != io.EOF {
-		writeErr(w, http.StatusBadRequest, "请求体无法解析")
-		return
-	}
-	side := variant.ID(strings.ToLower(strings.TrimSpace(req.Side)))
-	if side == "" {
-		side = variant.Intl
-	}
-	if side != variant.CN && side != variant.Intl {
-		writeErr(w, http.StatusBadRequest, "side 必须是 cn 或 intl")
-		return
-	}
-	views, changed, err := s.selectFreeModelsForSide(side, req.Refresh)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	okCount, failed, freeCount := 0, 0, 0
-	for _, v := range views {
-		if v.OK {
-			okCount++
-			freeCount += len(v.Free)
-		} else {
-			failed++
-		}
-	}
-	added := 0
-	syncNote := ""
-	syncErrMsg := ""
-	if changed {
-		var syncErr error
-		added, syncNote, syncErr = s.syncInto()
-		if syncErr != nil {
-			syncErrMsg = syncErr.Error()
-		} else {
-			s.cleanupAccountEntriesIfNoSelection()
-		}
-	}
-	var summary string
-	switch {
-	case len(views) == 0:
-		summary = fmt.Sprintf("账号池里还没有%s账号，请先添加账号", sideDisplayName(side))
-	default:
-		summary = fmt.Sprintf("已为%s %d 个账号勾选 %d 个限免模型并注入国内主账号桌面端（重启客户端生效）",
-			sideDisplayName(side), okCount, freeCount)
-	}
-	if failed > 0 {
-		summary += fmt.Sprintf("；%d 个账号读取失败，保留原勾选", failed)
-	}
-	if syncErrMsg != "" {
-		summary += "；同步失败：" + syncErrMsg
-	}
-	s.logf("一键注入免费模型（%s）：%s", sideDisplayName(side), summary)
-	writeJSON(w, map[string]any{
-		"ok":        true,
-		"side":      string(side),
-		"accounts":  views,
-		"freeCount": freeCount,
-		"added":     added,
-		"note":      summary,
-		"syncNote":  syncNote,
-		"syncErr":   syncErrMsg,
-	})
 }

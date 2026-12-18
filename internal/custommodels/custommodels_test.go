@@ -45,6 +45,36 @@ func TestSyncCarriesOfficialCapabilities(t *testing.T) {
 	}
 }
 
+// TestSyncCarriesOfficialReasoningCapabilities 钉住思考能力必须照抄官方配置：
+// supportsReasoning 写成 false 时客户端会删掉请求里的 reasoning_effort/
+// reasoning_summary，推理模型跑在非思考模式，只会机械循环调工具
+// （2026-12-18 实测 63 轮 Bash 循环、reasoning_tokens 全 0）。
+func TestSyncCarriesOfficialReasoningCapabilities(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	m := usage.LiveModel{
+		ID: "deepseek-v4.1-flash", Name: "DeepSeek-V4.1-Flash", FreeNow: true,
+		Tools: true, Images: true, Ctx: 1000000, MaxOutput: 128000,
+		SupportsReasoning: true, OnlyReasoning: true,
+		Reasoning: json.RawMessage(`{"canDisableThinking":true,"defaultEffort":"high","summary":"auto","supportedEfforts":["low","high","max"]}`),
+	}
+	if _, err := Sync(path, "http://127.0.0.1:1/v1/chat/completions", "tok", []usage.LiveModel{m}, nil); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	raw, _ := os.ReadFile(path)
+	list := mustParse(t, raw)
+	if len(list) != 1 {
+		t.Fatalf("应有 1 条，得到 %d", len(list))
+	}
+	got := list[0]
+	if got["supportsReasoning"] != true || got["onlyReasoning"] != true {
+		t.Errorf("思考开关应照抄官方配置：%v", got)
+	}
+	reasoning, ok := got["reasoning"].(map[string]any)
+	if !ok || reasoning["defaultEffort"] != "high" || reasoning["summary"] != "auto" {
+		t.Errorf("reasoning 对象应原样带出：%v", got["reasoning"])
+	}
+}
+
 // TestSyncOmitsUnknownLimits 官方没给上限时不能写 0——
 // 客户端会把 0 当成"上限为零"，而不是"未知"。
 func TestSyncOmitsUnknownLimits(t *testing.T) {

@@ -103,7 +103,7 @@
         <div class="hero-card-head">
           <div class="hero-title">
             <svg class="ico" style="color:var(--brand)" aria-hidden="true"><use href="#i-server"/></svg>
-            无缝模式：国际免费大模型快速注入
+            无缝模式：手动选择模型后注入
           </div>
           <div style="display:flex;align-items:center;gap:8px">
             <span class="hero-badge" id="telemetry-badge" style="background:rgba(74,157,106,0.18);color:var(--ok);border:1px solid rgba(74,157,106,0.3)" title="后台自适应遥测守护进行中：自动上报活跃心跳与持久化设备指纹，杜绝被服务端风控判定脱机">
@@ -114,16 +114,20 @@
           </div>
         </div>
         <div class="hero-desc">
-          把国际端限时免费模型注入国内客户端，零成本用国际大模型；注入后重启客户端生效。
+          在下方「所有账号模型 → 主账号桌面端」手动勾选需要的模型并保存注入（不再自动注入免费模型）；注入后重启客户端生效。
         </div>
         <div class="hero-actions">
-          <button class="btn-hero" id="btn-inject" title="把国际限时免费模型注入国内客户端（经本机代理转发、扣国际额度）">
+          <button class="btn-hero" id="btn-inject" title="把当前已手动勾选的模型同步注入国内客户端（不再自动勾选限免模型）">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-up"/></svg>
-            一键注入免费模型到国内端
+            同步已选模型到国内端
           </button>
           <button class="ghost" id="btn-hero-restart" title="重启国内客户端使新注入的模型生效">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>
             重启客户端生效
+          </button>
+          <button class="ghost" id="btn-probe-free-accounts" title="逐账号测试账号池中全部账号（国内 + 国际）当前限免模型的连通性：每个限免模型发一条最小消息，免费模型不扣积分，结果在下方逐条显示">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#i-scan"/></svg>
+            测试多账号免费模型
           </button>
           <details class="hero-more">
             <summary>更多操作</summary>
@@ -474,7 +478,6 @@
       <button id="btn-acct-models-add-cn" title="添加一个国内版账号到多账号池（不抢占当前主账号）">＋ 添加国内账号</button>
       <button id="btn-acct-models-add-intl" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
       <button id="btn-acct-models-refresh">刷新账号模型清单</button>
-      <button class="primary" id="btn-acct-models-inject-free" title="把国际版所有账号当前限时免费的文本模型一键勾选并注入国内主账号桌面端（会覆盖这些账号原有的非限免勾选）">⚡ 一键注入国际账号免费模型</button>
       <button class="primary" id="btn-acct-models-inject" disabled>保存勾选并注入</button>
       <span class="hint" id="acct-models-note" style="margin:0"></span>
     </div>

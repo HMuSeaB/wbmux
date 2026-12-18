@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,41 @@ import (
 	"github.com/HMuSeaB/wbmux/internal/usage"
 	"github.com/HMuSeaB/wbmux/internal/variant"
 )
+
+// transportRetryDelays 是上游传输层异常（如大请求体偶发 EOF / connection reset）时的重发退避。
+// 请求尚未拿到响应头、客户端也未收到任何字节，属于可安全重发状态。
+var transportRetryDelays = []time.Duration{
+	500 * time.Millisecond,
+	1200 * time.Millisecond,
+	2200 * time.Millisecond,
+}
+
+// isRetryableTransportError 判断错误是否属于可重试的上游传输层瞬断。
+func isRetryableTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, sub := range []string{
+		"eof",
+		"connection reset",
+		"broken pipe",
+		"connection refused",
+		"server closed idle connection",
+		"timeout awaiting response headers",
+		"tls handshake timeout",
+		"use of closed network connection",
+		"forcibly closed",
+	} {
+		if strings.Contains(msg, sub) {
+			return true
+		}
+	}
+	return false
+}
 
 // chatPipeline 封装一次聊天转发请求的生命周期与重试管道。
 // 将鉴权刷新、14003 算力防抖、429 故障转移和自适应瘦身等各分支解耦为独立的策略方法。
@@ -31,6 +67,7 @@ type chatPipeline struct {
 
 	modelBusyRetries int
 	modelBusyDelays  []string
+	transportRetries int
 }
 
 func newChatPipeline(s *Server, w http.ResponseWriter, req *http.Request, rawBody []byte, route upstreamRoute, up upstreamRequest, started time.Time) *chatPipeline {
@@ -378,9 +415,49 @@ func (p *chatPipeline) tryAdaptiveSlimming(resp *http.Response, isModelBusy bool
 	return false
 }
 
+// doUpstreamRequest 在传输层偶发 EOF / 连接重置时按退避阶梯新建连接重发，
+// 避免大上下文请求直接被返回 502。仅在尚未拿到任何响应时重发（客户端未收到字节）。
+func (p *chatPipeline) doUpstreamRequest() (*http.Response, error) {
+	resp, err := probeHTTPClient().Do(p.req)
+	if err == nil {
+		return resp, nil
+	}
+	lastErr := err
+	if p.req.Context().Err() != nil || !isRetryableTransportError(err) {
+		return nil, lastErr
+	}
+	for attempt, delay := range transportRetryDelays {
+		if p.req.Context().Err() != nil {
+			return nil, lastErr
+		}
+		p.s.note(ProxyLogEntry{
+			Level: "warn", Model: p.route.Model, Tools: p.up.Tools,
+			Text: fmt.Sprintf("上游连接瞬断（%s），%v 后新建连接自动重试（第 %d/%d 次）",
+				compactError(lastErr.Error()), delay, attempt+1, len(transportRetryDelays)),
+		})
+		timer := time.NewTimer(delay)
+		select {
+		case <-p.req.Context().Done():
+			timer.Stop()
+			return nil, lastErr
+		case <-timer.C:
+		}
+		p.transportRetries++
+		respRetry, errRetry := p.retryWithBody(p.rawBody, "", "")
+		if errRetry == nil {
+			return respRetry, nil
+		}
+		lastErr = errRetry
+		if p.req.Context().Err() != nil || !isRetryableTransportError(errRetry) {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
 // execute 启动完整的转发与多层兜底重试流程。
 func (p *chatPipeline) execute() {
-	resp, err := probeHTTPClient().Do(p.req)
+	resp, err := p.doUpstreamRequest()
 	if err != nil {
 		p.s.note(ProxyLogEntry{
 			Level: "bad", Model: p.route.Model, Tools: p.up.Tools,
@@ -393,7 +470,11 @@ func (p *chatPipeline) execute() {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusOK {
-		p.deliverSuccess(resp.Body, false, "转发完成")
+		prefix := "转发完成"
+		if p.transportRetries > 0 {
+			prefix = fmt.Sprintf("转发完成（连接瞬断重试 %d 次后成功）", p.transportRetries)
+		}
+		p.deliverSuccess(resp.Body, false, prefix)
 		return
 	}
 

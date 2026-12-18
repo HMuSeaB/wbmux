@@ -2,6 +2,7 @@ package usage
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 )
 
@@ -15,19 +16,13 @@ func TestApplyFreeNowIgnoresSchedule(t *testing.T) {
 		{ID: "deepseek-v4.1-flash", Rate: 0},
 		{ID: "deepseek-v4.1-flash-sg", Rate: 0.11},
 	}
-	promos := []livePromoRaw{{
-		Enabled:  true,
-		ModelIDs: []string{"deepseek-v4.1-flash"},
-		Discount: struct {
-			Factor float64 `json:"factor"`
-		}{Factor: 0},
-		Schedule: struct {
-			Timezone   string `json:"timezone"`
-			ValidFrom  string `json:"validFrom"`
-			ValidUntil string `json:"validUntil"`
-		}{Timezone: "Asia/Shanghai", ValidFrom: "2026-12-01T00:00:00+08:00", ValidUntil: "2020-01-01T00:00:00+08:00"},
-	}}
-	applyFreeNow(models, promos)
+	var p livePromoRaw
+	raw := `{"enabled":true,"modelIds":["deepseek-v4.1-flash"],"discount":{"factor":0},` +
+		`"schedule":{"timezone":"Asia/Shanghai","validFrom":"2026-12-01T00:00:00+08:00","validUntil":"2020-01-01T00:00:00+08:00"}}`
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		t.Fatalf("原文应能解开: %v", err)
+	}
+	applyFreeNow(models, []livePromoRaw{p})
 
 	byID := map[string]LiveModel{}
 	for _, m := range models {
@@ -46,12 +41,9 @@ func TestApplyFreeNowIgnoresSchedule(t *testing.T) {
 func TestApplyFreeNowFollowsEnabledFlag(t *testing.T) {
 	promo := func(enabled bool, factor float64) livePromoRaw {
 		var p livePromoRaw
-		raw, _ := json.Marshal(map[string]any{
-			"enabled":  enabled,
-			"modelIds": []string{"deepseek-v4.1-flash"},
-			"discount": map[string]any{"factor": factor},
-		})
-		_ = json.Unmarshal(raw, &p)
+		raw := `{"enabled":` + strconv.FormatBool(enabled) + `,"modelIds":["deepseek-v4.1-flash"],` +
+			`"discount":{"factor":` + strconv.FormatFloat(factor, 'f', -1, 64) + `}}`
+		_ = json.Unmarshal([]byte(raw), &p)
 		return p
 	}
 
@@ -84,7 +76,45 @@ func TestLivePromoDecodeKeepsSchedule(t *testing.T) {
 	if p.Schedule.ValidUntil != "2026-12-15T00:00:00+08:00" {
 		t.Errorf("validUntil 应原样保留，得到 %q", p.Schedule.ValidUntil)
 	}
-	if !p.Enabled || p.Discount.Factor != 0 {
-		t.Errorf("enabled/factor 应被解出，得到 enabled=%v factor=%v", p.Enabled, p.Discount.Factor)
+	if !p.Enabled || p.Discount == nil || p.Discount.Factor == nil || *p.Discount.Factor != 0 {
+		t.Errorf("enabled/factor 应被解出，得到 enabled=%v discount=%+v", p.Enabled, p.Discount)
+	}
+}
+
+// TestApplyFreeNowIgnoresLabelOnlyPromo 钉住 2026-12-16 的教训：
+// 国内新版配置里「夜间折扣白天提示」「限时折扣」等活动的 discount 直接是
+// null（只有 badge 标签）。老代码把缺失的 factor 解成 0，导致 glm-5.2、
+// deepseek-v4.1-flash、deepseek-v4-pro、space-bunny 这些收费模型被误标免费。
+// 只有 discount 非空且显式写出 factor=0 才算免费。
+func TestApplyFreeNowIgnoresLabelOnlyPromo(t *testing.T) {
+	models := []LiveModel{
+		{ID: "glm-5.2", Rate: 0.79},
+		{ID: "deepseek-v4.1-flash", Rate: 0.11},
+		{ID: "deepseek-v4-pro", Rate: 0.51},
+		{ID: "space-bunny", Rate: 0.08},
+		{ID: "hy4flash-free", Rate: 0},
+	}
+	raw := `[
+		{"id":"glm-52-night-discount-daytime-badge","enabled":true,"modelIds":["glm-5.2"],"badge":{"label":"夜间折扣"},"discount":null},
+		{"id":"ds-discount-daytime-badge","enabled":true,"modelIds":["deepseek-v4.1-flash","deepseek-v4-pro"],"badge":{"label":"夜间折扣"}},
+		{"id":"space-bunny-discount","enabled":true,"modelIds":["space-bunny"],"badge":{"label":"限时折扣"},"discount":null},
+		{"id":"hy4-flash-free-trial-202612","enabled":true,"modelIds":["hy4flash-free"],"badge":{"label":"限时免费"},"discount":{"discountedCredits":"0x","displayMode":"replace","factor":0}}
+	]`
+	var promos []livePromoRaw
+	if err := json.Unmarshal([]byte(raw), &promos); err != nil {
+		t.Fatalf("活动原文应能解开: %v", err)
+	}
+	applyFreeNow(models, promos)
+
+	for _, m := range models {
+		if m.ID == "hy4flash-free" {
+			if !m.FreeNow {
+				t.Error("hy4flash-free 带 discount.factor=0，必须标 FreeNow")
+			}
+			continue
+		}
+		if m.FreeNow {
+			t.Errorf("%s 只是折扣/标签活动（discount 为空或缺 factor），不该标成免费（FreeLabel=%q）", m.ID, m.FreeLabel)
+		}
 	}
 }
