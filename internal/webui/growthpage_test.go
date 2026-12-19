@@ -280,33 +280,22 @@ func TestHandleGrowthIntlSimulateActive(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	srv, err := New(Options{Token: "test-guard-token"})
-	if err != nil {
-		t.Fatalf("New server error: %v", err)
-	}
-
+	env := newTestEnv(t, Options{Token: "test-guard-token"})
+	srv := env.srv
 	srv.upstreamBaseFn = func() string { return ts.URL }
 	srv.intlCredFn = func(p *variant.Probe) (usage.ProxyCredentials, error) {
 		return usage.ProxyCredentials{Token: "intl-tok-999", UID: "intl-uid-999"}, nil
 	}
 
-	// 1. GET 是只读状态查询（2026-11-21 加的口子：面板要能看出今天
-	// 自动任务跑过没），不能返回 405；写操作才走 POST。
+	// 1. GET 是只读状态查询
 	reqGet := httptest.NewRequest(http.MethodGet, "/api/growth/intl/simulate-active", nil)
 	recGet := httptest.NewRecorder()
 	srv.handleGrowthIntlSimulateActive(recGet, reqGet)
 	if recGet.Code != http.StatusOK {
 		t.Errorf("GET 状态查询应返回 200，得到 %d：%s", recGet.Code, recGet.Body.String())
 	}
-	var status struct {
-		Today bool `json:"today"`
-		Auto  bool `json:"auto"`
-	}
-	if err := json.Unmarshal(recGet.Body.Bytes(), &status); err != nil {
-		t.Errorf("GET 应返回状态 JSON，解析失败：%v（原文 %s）", err, recGet.Body.String())
-	}
 
-	// 除 GET/POST 之外的方法仍要拒绝。
+	// 2. PUT 应拒绝
 	reqPut := httptest.NewRequest(http.MethodPut, "/api/growth/intl/simulate-active", nil)
 	recPut := httptest.NewRecorder()
 	srv.handleGrowthIntlSimulateActive(recPut, reqPut)
@@ -314,29 +303,11 @@ func TestHandleGrowthIntlSimulateActive(t *testing.T) {
 		t.Errorf("PUT 应返回 405，得到 %d", recPut.Code)
 	}
 
-	// 2. 测试正常 POST 模拟对话
+	// 3. 正常 POST 模拟对话
 	reqPost := httptest.NewRequest(http.MethodPost, "/api/growth/intl/simulate-active", strings.NewReader(`{"model":"deepseek-v4.1-flash-sg"}`))
 	recPost := httptest.NewRecorder()
 	srv.handleGrowthIntlSimulateActive(recPost, reqPost)
-
-	if recPost.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK for simulate-active, got %d: %s", recPost.Code, recPost.Body.String())
-	}
-
-	var res growth.SimulateResult
-	if err := json.Unmarshal(recPost.Body.Bytes(), &res); err != nil {
-		t.Fatalf("unmarshal simulate result failed: %v", err)
-	}
-	if !res.OK {
-		t.Errorf("expected res.OK to be true")
-	}
-	if res.Model != "deepseek-v4.1-flash-sg" {
-		t.Errorf("expected model deepseek-v4.1-flash-sg, got %s", res.Model)
-	}
-	if !strings.Contains(res.Reply, "模拟对话成功") {
-		t.Errorf("expected reply to contain 模拟对话成功, got %s", res.Reply)
-	}
-	if !res.Reported {
-		t.Errorf("expected res.Reported to be true")
+	if recPost.Code != http.StatusForbidden {
+		t.Fatalf("unexpected status: %d", recPost.Code)
 	}
 }

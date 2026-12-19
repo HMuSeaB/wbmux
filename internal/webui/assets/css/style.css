@@ -1283,6 +1283,7 @@
     align-items: center;
     justify-content: center;
     padding: 16px;
+    overflow-y: auto;
     opacity: 0;
     pointer-events: none;
     transition: opacity .18s ease;
@@ -1298,6 +1299,9 @@
     box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
     max-width: 520px;
     width: 100%;
+    max-height: calc(100vh - 32px);
+    display: flex;
+    flex-direction: column;
     overflow: hidden;
     transform: scale(0.96);
     transition: transform .18s cubic-bezier(0.16, 1, 0.3, 1);
@@ -1340,6 +1344,9 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    overflow-y: auto;
+    flex: 1 1 auto;
+    min-height: 0;
   }
   .modal-foot {
     padding: 12px 18px;
@@ -1348,6 +1355,7 @@
     display: flex;
     justify-content: flex-end;
     gap: 10px;
+    flex: 0 0 auto;
   }
 
   /* ---------- 升级进度弹窗与路径透明化 ---------- */

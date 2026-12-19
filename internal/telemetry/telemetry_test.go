@@ -73,6 +73,31 @@ func TestCommonHeaders(t *testing.T) {
 	}
 }
 
+// TestCommonHeadersCNModernUA 钉住新版国内客户端身份头：服务端按 UA 下发配置，
+// 旧 Electron UA 会返回已废弃的旧模型目录，必须用 WorkBuddy CLI 形态 UA。
+func TestCommonHeadersCNModernUA(t *testing.T) {
+	tmpDir := t.TempDir()
+	ResetCacheForTest()
+
+	hdrs := CommonHeaders(variant.CN, tmpDir, "windows")
+	if hdrs["X-Product"] != "SaaS" {
+		t.Errorf("国内 X-Product 应为 SaaS，得到 %s", hdrs["X-Product"])
+	}
+	ua := hdrs["User-Agent"]
+	if !strings.HasPrefix(ua, "WorkBuddy/") || !strings.Contains(ua, " CLI/") {
+		t.Errorf("国内 UA 应为新版 WorkBuddy CLI 形态，得到 %q", ua)
+	}
+	if strings.Contains(ua, "Mozilla") || strings.Contains(ua, "wbmux") {
+		t.Errorf("国内 UA 不应是旧 Electron UA 或泄露 wbmux: %q", ua)
+	}
+	if hdrs["X-Client-Version"] == "" {
+		t.Error("X-Client-Version 不应为空")
+	}
+	if len(hdrs["X-Device-Id"]) != 32 {
+		t.Errorf("X-Device-Id 长度异常: %s", hdrs["X-Device-Id"])
+	}
+}
+
 func TestGuardianPingOnce(t *testing.T) {
 	tmpDir := t.TempDir()
 	ResetCacheForTest()

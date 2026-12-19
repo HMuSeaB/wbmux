@@ -139,7 +139,7 @@ func printHelp(u *ui) {
   export <后端>    只生成合并配置，不启动
   migrate          把一侧的会话/技能/记忆搬到另一侧
   inject           把嵌入式面板注入正在运行的 WorkBuddy（客户端需带调试端口启动）
-  checkin          查签到状态；「checkin claim」领今天的积分
+  checkin          查签到状态；「checkin claim」领今天的积分（--all 覆盖账号池全部账号）
   storage sandbox  盘点/清理命令审计日志（logs/sandbox，默认永久删除）
   config           查看或修改设置
   version          打印版本

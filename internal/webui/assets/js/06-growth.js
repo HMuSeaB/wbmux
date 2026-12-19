@@ -3,6 +3,10 @@
   var growthBusyFlag = false;
   var growthCurrentFilter = "all";
   var growthHideClaimed = false;
+  var growthAccountsData = null;
+  var growthAccountsBusy = false;
+  var growthAcctSelectedId = "";
+  var growthAcctSelectedLabel = "";
 
   function inferJsTaskPeriod(code) {
     if (!code) return { period: "once", label: "一次性福利" };
@@ -23,11 +27,260 @@
       var b = document.getElementById(id);
       if (b) b.disabled = on;
     });
+    syncGrowthAcctButtons();
+  }
+
+  function growthAcctParam() {
+    return growthAcctSelectedId ? ("?id=" + encodeURIComponent(growthAcctSelectedId)) : "";
+  }
+
+  function growthAcctReqId() {
+    return growthAcctSelectedId || "";
+  }
+
+  function selectedGrowthAccountFromList(list) {
+    if (!growthAcctSelectedId) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === growthAcctSelectedId) return list[i];
+    }
+    return null;
+  }
+
+  function syncGrowthAcctButtons() {
+    var locked = growthAccountsBusy || growthBusyFlag;
+    var boxes = document.querySelectorAll(".growth-acct-cb");
+    var checked = document.querySelectorAll(".growth-acct-cb:checked").length;
+    var btnSelClaim = document.getElementById("btn-growth-acct-claim-selected");
+    var btnSelSweep = document.getElementById("btn-growth-acct-sweep-selected");
+    if (btnSelClaim) btnSelClaim.disabled = locked || checked === 0;
+    if (btnSelSweep) btnSelSweep.disabled = locked || checked === 0;
+    ["btn-growth-acct-refresh", "btn-growth-acct-add-cn", "btn-growth-acct-claim-all", "btn-growth-acct-sweep-all"].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (b) b.disabled = locked;
+    });
+    boxes.forEach(function (cb) { cb.disabled = locked; });
+    document.querySelectorAll(".growth-acct-view-btn").forEach(function (b) { b.disabled = locked; });
+    var chkAll = document.getElementById("chk-growth-acct-select-all");
+    if (chkAll) chkAll.checked = boxes.length > 0 && checked === boxes.length;
+  }
+
+  function updateGrowthViewLabel() {
+    var lbl = document.getElementById("growth-view-account-label");
+    if (!lbl) return;
+    lbl.textContent = "当前查看：" + (growthAcctSelectedLabel || "主账号（当前活跃账号）");
+  }
+
+  function renderGrowthAccounts(data) {
+    var box = document.getElementById("growth-acct-list");
+    if (!box) return;
+    clear(box);
+    var list = (data && data.accounts) || [];
+    var noteEl = document.getElementById("growth-acct-note");
+    if (noteEl && data && data.note) noteEl.textContent = data.note;
+    if (!list.length) {
+      box.appendChild(el("div", { class: "hint",
+        text: "账号池里还没有国内版账号。点上方「＋ 添加国内账号」加入（不抢占当前主账号），加入后这里会列出每个账号的成长收益概览。" }));
+      syncGrowthAcctButtons();
+      return;
+    }
+    var still = selectedGrowthAccountFromList(list);
+    if (growthAcctSelectedId && !still) {
+      growthAcctSelectedId = "";
+      growthAcctSelectedLabel = "";
+      updateGrowthViewLabel();
+    }
+    list.forEach(function (a) {
+      var name = a.nickname || a.uid || a.id;
+      var isViewing = !!growthAcctSelectedId && a.id === growthAcctSelectedId;
+      var card = el("div", { class: "card",
+        style: "padding:10px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap" + (isViewing ? ";border-color:rgba(235,178,58,0.55)" : "") });
+      var cb = el("input", { type: "checkbox", class: "growth-acct-cb", style: "margin:0" });
+      cb.setAttribute("data-id", a.id);
+      cb.addEventListener("change", syncGrowthAcctButtons);
+      card.appendChild(cb);
+      card.appendChild(el("span", { style: "font-weight:600;font-size:13px;color:var(--ink)", text: name }));
+      card.appendChild(el("span", { class: "pill ghost", style: "font-size:10.5px", text: "国内版" }));
+      if (a.isMain) card.appendChild(el("span", { class: "pill ok", style: "font-size:10.5px", text: "当前主账号" }));
+      if (a.hasRefreshToken) card.appendChild(el("span", { class: "pill ghost", style: "font-size:10.5px", text: "⚡ 自动保鲜" }));
+      if (isViewing) card.appendChild(el("span", { class: "pill warn", style: "font-size:10.5px", text: "正在查看" }));
+      if (!a.ok) {
+        card.appendChild(el("span", { class: "pill bad", style: "font-size:10.5px", text: "读取失败" }));
+      } else {
+        card.appendChild(el("span", { class: "pill " + (a.claimableCount > 0 ? "warn" : "ghost"), style: "font-size:10.5px",
+          text: a.claimableCount > 0 ? ("待领 " + a.claimableCount + " 项") : ("待办 " + a.pendingCount + " 项") }));
+        var rewardBits = [];
+        if (a.pendingCredit > 0) rewardBits.push("+" + a.pendingCredit + " 积分");
+        if (a.pendingEnergy > 0) rewardBits.push("+" + a.pendingEnergy + " 能量");
+        if (rewardBits.length) card.appendChild(el("span", { class: "growth-reward-badge", text: rewardBits.join(" · ") }));
+        if (a.claimableCount > 0) {
+          card.appendChild(el("span", { class: "hint", style: "margin:0;font-size:11px",
+            text: "可领 +" + (a.claimableCredit || 0) + "c / +" + (a.claimableEnergy || 0) + "e" }));
+        }
+        if (a.compensation && a.compensation.active && !a.compensation.claimed && a.compensation.credit_num > 0) {
+          card.appendChild(el("span", { class: "pill warn", style: "font-size:10.5px", text: "🎁 补偿待领 +" + a.compensation.credit_num }));
+        }
+      }
+      var viewBtn = el("button", { class: "ghost growth-acct-view-btn", style: "margin-left:auto;font-size:11.5px;padding:3px 10px",
+        text: isViewing ? "已查看" : "查看任务" });
+      viewBtn.addEventListener("click", function () { selectGrowthAccount(a); });
+      card.appendChild(viewBtn);
+      if (!a.ok && a.err) {
+        card.appendChild(el("div", { class: "note bad", style: "flex-basis:100%;margin-top:2px", text: "读取失败：" + a.err }));
+      }
+      box.appendChild(card);
+    });
+    if (growthLastTasks) updateGrowthSidebarBadge(growthLastTasks);
+    syncGrowthAcctButtons();
+  }
+
+  function selectGrowthAccount(account) {
+    if (growthAccountsBusy || growthBusyFlag) return;
+    growthAcctSelectedId = account ? account.id : "";
+    growthAcctSelectedLabel = account ? (account.nickname || account.uid || account.id) : "";
+    updateGrowthViewLabel();
+    if (growthAccountsData) renderGrowthAccounts(growthAccountsData);
+    loadDomesticGrowth(false);
+    loadDomesticGrowthAccounts(true);
+  }
+
+  function loadDomesticGrowthAccounts(quiet) {
+    var box = document.getElementById("growth-acct-list");
+    if (!quiet && box && !growthAccountsData) {
+      clear(box);
+      box.appendChild(el("div", { class: "hint" }, [el("span", { class: "spinner" }), " 正在读取国内账号成长概览…"]));
+    }
+    if (!quiet) {
+      growthAccountsBusy = true;
+      syncGrowthAcctButtons();
+    }
+    api("/api/growth/domestic/accounts")
+      .then(function (data) {
+        growthAccountsData = data || { accounts: [] };
+        renderGrowthAccounts(growthAccountsData);
+      })
+      .catch(function (e) {
+        if (!quiet) toast("读取国内账号成长概览失败：" + e.message, "bad");
+        if (box) {
+          clear(box);
+          box.appendChild(el("div", { class: "note bad", text: "读取国内账号成长概览失败：" + e.message }));
+        }
+      })
+      .then(function () {
+        if (!quiet) {
+          growthAccountsBusy = false;
+          syncGrowthAcctButtons();
+        }
+      });
+  }
+
+  function collectGrowthAcctRefs() {
+    var refs = [];
+    document.querySelectorAll(".growth-acct-cb:checked").forEach(function (cb) {
+      refs.push({ side: "cn", id: cb.getAttribute("data-id") });
+    });
+    return refs;
+  }
+
+  function batchDomesticAccounts(mode, refs, all) {
+    if (growthAccountsBusy || growthBusyFlag) return;
+    var actionName = mode === "sweep" ? "扫荡" : "领奖";
+    var payload = all ? { all: true } : { accounts: refs || [] };
+    if (!all && (!refs || !refs.length)) {
+      toast("请先勾选要" + actionName + "的国内账号", "bad");
+      return;
+    }
+    growthAccountsBusy = true;
+    growthBusy(true);
+    var consoleBox = document.getElementById("growth-sweep-console");
+    var logBox = document.getElementById("growth-sweep-log");
+    var statusLabel = document.getElementById("growth-sweep-status");
+    var progressLabel = document.getElementById("growth-sweep-progress");
+    if (consoleBox) consoleBox.hidden = false;
+    if (logBox) clear(logBox);
+    if (statusLabel) statusLabel.textContent = "正在为" + (all ? "全部" : "选中的") + "国内账号批量" + actionName + "…";
+    if (progressLabel) progressLabel.textContent = "运行中";
+    var endpoint = mode === "sweep" ? "/api/growth/domestic/accounts/sweep" : "/api/growth/domestic/accounts/claim-all";
+    api(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      var results = (res && res.results) || [];
+      if (statusLabel) statusLabel.textContent = res.note || ("批量" + actionName + "完成");
+      if (progressLabel) progressLabel.textContent = "100%";
+      if (logBox) {
+        results.forEach(function (r) {
+          var name = r.nickname || r.uid || r.id;
+          var ok = !!r.ok;
+          var sign = ok ? "✓ " : "⚠ ";
+          var color = ok ? "var(--ok)" : "var(--bad)";
+          var detail;
+          if (ok) {
+            detail = "完成 " + (r.tasksCompleted || 0) + " 项";
+            if (r.tasksSkipped) detail += "（原已领 " + r.tasksSkipped + " 项）";
+            if (r.creditGranted > 0) detail += "，入账 +" + r.creditGranted + " 积分";
+            if (r.energyGranted > 0) detail += "，+" + r.energyGranted + " 能量";
+            if (r.note) detail += " · " + r.note;
+          } else {
+            detail = "失败：" + (r.err || "未知错误");
+          }
+          logBox.appendChild(el("div", { style: "color:" + color + ";margin:2px 0",
+            text: sign + "[" + name + "] " + detail }));
+        });
+        if (results.length) {
+          logBox.appendChild(el("div", {
+            style: "color:#ebb23a;font-weight:600;margin-top:6px;border-top:1px dashed var(--g4);padding-top:4px",
+            text: "[" + new Date().toLocaleTimeString() + "] " + (res.note || "")
+          }));
+        }
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+      toast(res.note || ("批量" + actionName + "完成"), (res.failed || 0) > 0 ? "warn" : "ok");
+      if ((res.credit || 0) > 0 || (res.energy || 0) > 0) {
+        if (usageData) loadUsage(true, true);
+      }
+      loadDomesticGrowthAccounts(true);
+      loadDomesticGrowth(true);
+      loadDomesticGrowthAccounts(true);
+    }).catch(function (e) {
+      if (statusLabel) statusLabel.textContent = "批量" + actionName + "失败：" + e.message;
+      if (progressLabel) progressLabel.textContent = "异常";
+      if (logBox) {
+        logBox.appendChild(el("div", { style: "color:var(--bad);margin-top:4px", text: "× 批量" + actionName + "异常：" + e.message }));
+      }
+      toast("批量" + actionName + "失败：" + e.message, "bad");
+    }).then(function () {
+      growthAccountsBusy = false;
+      growthBusy(false);
+      syncGrowthAcctButtons();
+    });
   }
 
   function updateGrowthSidebarBadge(data) {
     var b = document.getElementById("nav-growth-badge");
     if (!b) return;
+    // 有账号概览时优先展示所有国内账号的合计待领收益。
+    if (growthAccountsData && growthAccountsData.accounts && growthAccountsData.accounts.length) {
+      var anyOk = false, totalPending = 0, totalClaimable = 0;
+      growthAccountsData.accounts.forEach(function (a) {
+        if (!a.ok) return;
+        anyOk = true;
+        totalPending += (a.pendingCredit || 0);
+        totalClaimable += (a.claimableCount || 0);
+      });
+      if (anyOk) {
+        if (totalClaimable > 0) {
+          b.textContent = "+" + totalPending + "c";
+          b.style.background = "rgba(235,178,58,0.2)";
+          b.style.color = "#ebb23a";
+        } else {
+          b.textContent = "已达成";
+          b.style.background = "rgba(46,196,182,0.18)";
+          b.style.color = "var(--ok)";
+        }
+        return;
+      }
+    }
     var items = (data && (data.items || data.tasks)) || [];
     if (!data || items.length === 0) {
       b.textContent = "+1950c";
@@ -69,10 +322,11 @@
     }
     if (!quiet) growthBusy(true);
 
+    var acctQ = growthAcctParam();
     Promise.all([
-      api("/api/growth/domestic/tasks"),
-      api("/api/growth/domestic/compensation").catch(function () { return { hasPending: false }; }),
-      api("/api/growth/domestic/buddy").catch(function () { return null; }),
+      api("/api/growth/domestic/tasks" + acctQ),
+      api("/api/growth/domestic/compensation" + acctQ).catch(function () { return { hasPending: false }; }),
+      api("/api/growth/domestic/buddy" + acctQ).catch(function () { return null; }),
       api("/api/growth/domestic/guardian").catch(function () { return null; })
     ]).then(function (results) {
       var taskData = results[0];
@@ -356,7 +610,7 @@
     api("/api/growth/domestic/claim", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task_code: taskCode, code: taskCode })
+      body: JSON.stringify({ task_code: taskCode, code: taskCode, id: growthAcctReqId() })
     }).then(function (res) {
       var cr = res.credit_granted || 0;
       var en = res.energy_granted || 0;
@@ -378,6 +632,7 @@
         renderDomesticTasks(growthLastTasks);
       }
       loadDomesticGrowth(true);
+      loadDomesticGrowthAccounts(true);
     }).catch(function (e) {
       toast("领奖失败：" + e.message, "bad");
       if (btn) {
@@ -400,13 +655,16 @@
     growthBusy(true);
 
     api("/api/growth/domestic/claim-all", {
-      method: "POST"
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: growthAcctReqId() })
     }).then(function (res) {
       var n = res.successCount || res.tasksCompleted || 0;
       var cr = res.totalCreditEarned || res.totalCreditGranted || 0;
       var en = res.totalEnergyEarned || res.totalEnergyGranted || 0;
       toast("全部已达成奖励已成功入账！共 " + n + " 项（+" + cr + " 积分 · +" + en + " 能量）", "ok");
       loadDomesticGrowth(false);
+      loadDomesticGrowthAccounts(true);
     }).catch(function (e) {
       toast("一键领奖失败：" + e.message, "bad");
       if (btn) btn.disabled = false;
@@ -425,7 +683,7 @@
     api("/api/growth/domestic/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ taskCode: taskCode, task_code: taskCode, code: taskCode })
+      body: JSON.stringify({ taskCode: taskCode, task_code: taskCode, code: taskCode, id: growthAcctReqId() })
     }).then(function (res) {
       var name = res.task_name || res.taskName || res.title || res.name || taskCode;
       var msg = res.message || "执行完成";
@@ -457,9 +715,11 @@
         toast("执行提示：" + msg, "warn");
       }
       loadDomesticGrowth(true);
+      loadDomesticGrowthAccounts(true);
     }).catch(function (e) {
       toast("执行失败：" + e.message, "bad");
       loadDomesticGrowth(false);
+      loadDomesticGrowthAccounts(true);
     }).then(function () {
       growthBusy(false);
     });
@@ -490,7 +750,7 @@
     api("/api/growth/domestic/sweep", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: "{}"
+      body: JSON.stringify({ id: growthAcctReqId() })
     }).then(function (res) {
       var succCount = (res.success_count !== undefined) ? res.success_count : ((res.successCount !== undefined) ? res.successCount : (res.tasks_completed || 0));
       var creditEarned = (res.total_credit_earned !== undefined) ? res.total_credit_earned : ((res.totalCreditEarned !== undefined) ? res.totalCreditEarned : (res.total_credit_granted || 0));
@@ -534,6 +794,7 @@
       toast("扫荡完成！本次已入账 " + creditEarned + " 积分、" + energyEarned + " 能量", "ok");
       if (usageData) loadUsage(true, true);
       loadDomesticGrowth(false);
+      loadDomesticGrowthAccounts(true);
     }).catch(function (e) {
       if (statusLabel) statusLabel.textContent = "扫荡中断：" + e.message;
       if (progressLabel) progressLabel.textContent = "异常";
@@ -542,6 +803,7 @@
       }
       toast("扫荡失败：" + e.message, "bad");
       loadDomesticGrowth(false);
+      loadDomesticGrowthAccounts(true);
     }).then(function () {
       growthBusy(false);
     });
@@ -553,13 +815,14 @@
     api("/api/growth/domestic/compensation/claim", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: "{}"
+      body: JSON.stringify({ id: growthAcctReqId() })
     }).then(function (res) {
       toast(res.message || "官方故障补偿礼包已领取入账！", "ok");
       var banner = document.getElementById("growth-comp-banner");
       if (banner) banner.hidden = true;
       if (usageData) loadUsage(true, true);
       loadDomesticGrowth(false);
+      loadDomesticGrowthAccounts(true);
     }).catch(function (e) {
       toast("领取补偿失败：" + e.message, "bad");
     }).then(function () {
@@ -585,20 +848,13 @@
     if (guardianBadge) {
       if (gData && gData.running) {
         guardianBadge.style.display = "inline-block";
-        var tooltip = "后台全天候守护运行中：\n- 自动收割猫猫旅行积分并重新派遣\n- 每日首次登录自动静默扫荡日常任务";
-        if (gData.totalHarvests > 0) {
-          tooltip += "\n- 累计已自动收割 " + gData.totalHarvests + " 次 (+" + gData.totalHarvestCredits + " 积分)";
-        }
+        var tooltip = "后台只读巡检，不自动派遣、领奖或扫荡。";
         if (gData.nextCheckAt) {
           var nextT = new Date(gData.nextCheckAt);
           tooltip += "\n- 下次自适应巡检预计：" + nextT.toLocaleTimeString();
         }
         guardianBadge.title = tooltip;
-        if (gData.totalHarvestCredits > 0) {
-          guardianBadge.textContent = "🟢 自动守护中 (+" + gData.totalHarvestCredits + "分)";
-        } else {
-          guardianBadge.textContent = "🟢 后台自动守护中";
-        }
+        guardianBadge.textContent = "后台状态巡检中";
       } else {
         guardianBadge.style.display = "none";
       }
@@ -663,10 +919,11 @@
     api("/api/growth/domestic/buddy/open", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ count: count })
+      body: JSON.stringify({ count: count, id: growthAcctReqId() })
     }).then(function (res) {
       toast(res.message || "盲盒开启成功！", "ok");
       loadDomesticGrowth(false);
+      loadDomesticGrowthAccounts(true);
     }).catch(function (e) {
       toast("开启盲盒失败：" + e.message, "bad");
     }).then(function () {
@@ -680,10 +937,11 @@
     api("/api/growth/domestic/buddy/travel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: action || "auto", location_id: 1 })
+      body: JSON.stringify({ action: action || "auto", location_id: 1, id: growthAcctReqId() })
     }).then(function (res) {
       toast(res.message || "旅行打理完成！", "ok");
       loadDomesticGrowth(false);
+      loadDomesticGrowthAccounts(true);
     }).catch(function (e) {
       toast("旅行打理异常：" + e.message, "bad");
     }).then(function () {

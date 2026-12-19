@@ -3,47 +3,73 @@ package growth
 import (
 	"context"
 	"crypto/rand"
-	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/credential"
 )
 
-// GuardianStatus 描述守护器的当前运行与收割统计。
-type GuardianStatus struct {
-	Running             bool      `json:"running"`
+// GuardianAccount 是守护器巡检的一个账号（凭据 + 展示标签）。
+type GuardianAccount struct {
+	ID   string
+	Name string
+	Cred credential.Credential
+}
+
+// GuardianAccountStatus 单个账号的守护器巡检快照。
+type GuardianAccountStatus struct {
+	ID                  string    `json:"id"`
+	Name                string    `json:"name,omitempty"`
+	State               string    `json:"state,omitempty"` // arrived, traveling, idle, error
+	Action              string    `json:"action,omitempty"`
+	ActionDetail        string    `json:"actionDetail,omitempty"`
 	LastCheckAt         time.Time `json:"lastCheckAt,omitempty"`
-	NextCheckAt         time.Time `json:"nextCheckAt,omitempty"`
-	LastState           string    `json:"lastState,omitempty"` // arrived, traveling, idle, unauthenticated, error
-	LastAction          string    `json:"lastAction,omitempty"`
-	LastActionDetail    string    `json:"lastActionDetail,omitempty"`
 	LastActionAt        time.Time `json:"lastActionAt,omitempty"`
-	TotalHarvests       int       `json:"totalHarvests"`       // 累计自动收割次数
-	TotalHarvestCredits int64     `json:"totalHarvestCredits"` // 累计通过猫猫旅行收获的免费积分
+	TotalHarvests       int       `json:"totalHarvests"`
+	TotalHarvestCredits int64     `json:"totalHarvestCredits"`
 	LastDailySweepDate  string    `json:"lastDailySweepDate,omitempty"`
 	LastError           string    `json:"lastError,omitempty"`
+}
+
+// GuardianStatus 描述守护器的当前运行与收割统计。
+type GuardianStatus struct {
+	Running             bool                    `json:"running"`
+	LastCheckAt         time.Time               `json:"lastCheckAt,omitempty"`
+	NextCheckAt         time.Time               `json:"nextCheckAt,omitempty"`
+	LastState           string                  `json:"lastState,omitempty"` // arrived, traveling, idle, unauthenticated, error, multi
+	LastAction          string                  `json:"lastAction,omitempty"`
+	LastActionDetail    string                  `json:"lastActionDetail,omitempty"`
+	LastActionAt        time.Time               `json:"lastActionAt,omitempty"`
+	TotalHarvests       int                     `json:"totalHarvests"`       // 累计自动收割次数（全部账号合计）
+	TotalHarvestCredits int64                   `json:"totalHarvestCredits"` // 累计通过猫猫旅行收获的免费积分
+	LastDailySweepDate  string                  `json:"lastDailySweepDate,omitempty"`
+	LastError           string                  `json:"lastError,omitempty"`
+	AccountCount        int                     `json:"accountCount,omitempty"`
+	Accounts            []GuardianAccountStatus `json:"accounts,omitempty"`
 }
 
 // GuardianConfig 守护器启动配置。
 type GuardianConfig struct {
 	Endpoint       string
 	CredGetter     func() (credential.Credential, error)
+	AccountsGetter func() []GuardianAccount // 多账号守护：返回账号池里的全部国内账号；非空时优先于 CredGetter
 	OnNote         func(level, text string) // 代理日志通知回调
 	MinInterval    time.Duration            // 最小重试间隔，默认 30s
 	MaxInterval    time.Duration            // 最大兜底间隔，默认 15m
-	AutoDailySweep bool                     // 是否开启每日跨天自动全量扫荡日常任务
+	AutoDailySweep bool                     // 兼容旧配置；后台只读，此开关不会触发扫荡
 	WakeCh         chan struct{}            // 手动立即唤醒通道
 }
 
 // TravelGuardian 是猫咪旅行后台巡检与全天候静默收割守护系统。
 type TravelGuardian struct {
-	mu     sync.RWMutex
-	cfg    GuardianConfig
-	client *Client
-	status GuardianStatus
-	wakeCh chan struct{}
+	mu         sync.RWMutex
+	cfg        GuardianConfig
+	client     *Client
+	status     GuardianStatus
+	wakeCh     chan struct{}
+	acctStates map[string]*GuardianAccountStatus
 }
 
 // NewTravelGuardian 创建一个猫咪旅行后台守护器。
@@ -64,7 +90,8 @@ func NewTravelGuardian(cfg GuardianConfig) *TravelGuardian {
 		status: GuardianStatus{
 			Running: false,
 		},
-		wakeCh: wake,
+		wakeCh:     wake,
+		acctStates: make(map[string]*GuardianAccountStatus),
 	}
 }
 
@@ -72,7 +99,11 @@ func NewTravelGuardian(cfg GuardianConfig) *TravelGuardian {
 func (g *TravelGuardian) GetStatus() GuardianStatus {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	return g.status
+	cp := g.status
+	if len(g.status.Accounts) > 0 {
+		cp.Accounts = append([]GuardianAccountStatus(nil), g.status.Accounts...)
+	}
+	return cp
 }
 
 // TriggerNow 立即唤醒守护器执行一次巡检。
@@ -117,6 +148,59 @@ func (g *TravelGuardian) Start(ctx context.Context) {
 	}
 }
 
+func guardianAccountKey(acc GuardianAccount) string {
+	if id := strings.TrimSpace(acc.ID); id != "" {
+		return id
+	}
+	if name := strings.TrimSpace(acc.Name); name != "" {
+		return name
+	}
+	return "default"
+}
+
+func guardianAccountName(acc GuardianAccount) string {
+	if name := strings.TrimSpace(acc.Name); name != "" {
+		return name
+	}
+	if id := strings.TrimSpace(acc.ID); id != "" {
+		return id
+	}
+	return "当前账号"
+}
+
+// resolveAccounts 解析本轮要巡检的账号：优先多账号池，否则退回单账号通道。
+func (g *TravelGuardian) resolveAccounts() []GuardianAccount {
+	var out []GuardianAccount
+	if g.cfg.AccountsGetter != nil {
+		for _, a := range g.cfg.AccountsGetter() {
+			if strings.TrimSpace(a.Cred.Token) == "" {
+				continue
+			}
+			if strings.TrimSpace(a.ID) == "" {
+				a.ID = guardianAccountKey(a)
+			}
+			out = append(out, a)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if g.cfg.CredGetter != nil {
+		if cred, err := g.cfg.CredGetter(); err == nil && strings.TrimSpace(cred.Token) != "" {
+			return []GuardianAccount{{ID: "default", Name: "当前账号", Cred: cred}}
+		}
+	}
+	return nil
+}
+
+// guardianNotePrefix 返回带账号标注的日志前缀：单账号保持原文案，多账号标出账号名。
+func guardianNotePrefix(acc GuardianAccount, multi bool, base string) string {
+	if !multi {
+		return base
+	}
+	return base + "「" + guardianAccountName(acc) + "」"
+}
+
 // checkOnce 执行单次巡检与自动决策。返回下次建议等待时长。
 func (g *TravelGuardian) checkOnce(ctx context.Context) time.Duration {
 	now := time.Now()
@@ -124,124 +208,135 @@ func (g *TravelGuardian) checkOnce(ctx context.Context) time.Duration {
 	g.status.LastCheckAt = now
 	g.mu.Unlock()
 
-	if g.cfg.CredGetter == nil {
-		g.setError("未配置凭据获取器")
-		return g.cfg.MaxInterval
-	}
-
-	cred, err := g.cfg.CredGetter()
-	if err != nil || cred.Token == "" {
+	accounts := g.resolveAccounts()
+	if len(accounts) == 0 {
 		g.mu.Lock()
 		g.status.LastState = "unauthenticated"
 		g.status.LastError = "暂未检测到国内有效登录凭证"
+		g.status.AccountCount = 0
+		g.status.Accounts = nil
 		g.mu.Unlock()
 		// 未登录时退避 5 分钟
 		return 5 * time.Minute
 	}
+	multi := len(accounts) > 1
 
-	// 1. 每日跨天静默全量扫荡
-	today := now.Format("2006-01-02")
-	g.mu.RLock()
-	lastSweepDate := g.status.LastDailySweepDate
-	g.mu.RUnlock()
+	minWait := g.cfg.MaxInterval
+	states := make([]GuardianAccountStatus, 0, len(accounts))
+	var totalHarvests int
+	var totalCredits int64
+	var lastErr string
+	var lastAction, lastActionDetail string
+	var lastActionAt time.Time
+	allSameState := true
+	firstState := ""
 
-	if g.cfg.AutoDailySweep && lastSweepDate != today {
-		go g.runDailySweep(cred, today)
+	for _, acc := range accounts {
+		key := guardianAccountKey(acc)
+		g.mu.Lock()
+		var cur GuardianAccountStatus
+		if prev := g.acctStates[key]; prev != nil {
+			cur = *prev
+		}
+		g.mu.Unlock()
+
+		cur.ID = acc.ID
+		if cur.ID == "" {
+			cur.ID = key
+		}
+		cur.Name = guardianAccountName(acc)
+		cur.LastCheckAt = now
+
+		wait := g.checkAccount(&cur, acc, now, multi)
+
+		g.mu.Lock()
+		cp := cur
+		g.acctStates[key] = &cp
+		g.mu.Unlock()
+
+		totalHarvests += cur.TotalHarvests
+		totalCredits += cur.TotalHarvestCredits
+		if cur.LastError != "" {
+			if multi {
+				if lastErr != "" {
+					lastErr += "；"
+				}
+				lastErr += cur.Name + "：" + cur.LastError
+			} else {
+				lastErr = cur.LastError
+			}
+		}
+		state := cur.State
+		if state == "" {
+			state = "error"
+		}
+		if firstState == "" {
+			firstState = state
+		} else if state != firstState {
+			allSameState = false
+		}
+		if !cur.LastActionAt.IsZero() && cur.LastActionAt.After(lastActionAt) {
+			lastActionAt = cur.LastActionAt
+			lastAction = cur.Action
+			lastActionDetail = cur.ActionDetail
+			if multi && lastActionDetail != "" {
+				lastActionDetail = "「" + cur.Name + "」" + lastActionDetail
+			}
+		}
+		if wait > 0 && wait < minWait {
+			minWait = wait
+		}
+		states = append(states, cur)
+	}
+	if minWait < g.cfg.MinInterval {
+		minWait = g.cfg.MinInterval
 	}
 
-	// 2. 检查猫咪旅行状态
-	st, err := g.client.FetchTravelStatus(cred)
-	if err != nil {
-		g.setError("获取猫咪旅行状态失败: " + err.Error())
-		return g.cfg.MinInterval + jitterSeconds(10, 20)
+	aggState := firstState
+	if !allSameState {
+		aggState = "multi"
 	}
 
 	g.mu.Lock()
-	g.status.LastState = st.State
-	g.status.LastError = ""
+	g.status.AccountCount = len(states)
+	g.status.Accounts = states
+	g.status.TotalHarvests = totalHarvests
+	g.status.TotalHarvestCredits = totalCredits
+	g.status.LastState = aggState
+	g.status.LastError = lastErr
+	if lastAction != "" {
+		g.status.LastAction = lastAction
+		g.status.LastActionAt = lastActionAt
+		g.status.LastActionDetail = lastActionDetail
+	}
+
 	g.mu.Unlock()
 
-	switch st.State {
-	case "arrived":
-		// 猫咪已到达，自动收割并再次派遣
-		credit, claimErr := g.client.ClaimTravelReward(cred)
-		if claimErr != nil {
-			g.setError("自动领取猫咪旅行奖励失败: " + claimErr.Error())
-			return g.cfg.MinInterval
-		}
+	return minWait
+}
 
-		g.mu.Lock()
-		g.status.TotalHarvests++
-		g.status.TotalHarvestCredits += credit
-		g.status.LastAction = "harvest_and_depart"
-		g.status.LastActionAt = time.Now()
-		g.status.LastActionDetail = fmt.Sprintf("收割 +%d 积分", credit)
-		g.mu.Unlock()
+// checkAccount 对单个账号执行一次状态探测与自动打理，更新其快照并返回建议等待时长。
+func (g *TravelGuardian) checkAccount(st *GuardianAccountStatus, acc GuardianAccount, now time.Time, multi bool) time.Duration {
+	st.State = ""
+	st.LastError = ""
 
-		// 立即重新派出咖啡馆旅行
-		newSt, departErr := g.client.DepartTravel(cred, 1)
-		locName := "咖啡馆"
-		remSeconds := int64(1800)
-		if departErr == nil && newSt != nil {
-			if newSt.Location != nil {
-				locName = newSt.Location.Name
-			}
-			if newSt.ArriveAt > newSt.ServerNow {
-				remSeconds = newSt.ArriveAt - newSt.ServerNow
-			}
-		}
+	cred := acc.Cred
+	travelSt, err := g.client.FetchTravelStatus(cred)
+	if err != nil {
+		st.State = "error"
+		st.LastError = "获取猫咪旅行状态失败: " + err.Error()
+		return g.cfg.MinInterval + jitterSeconds(10, 20)
+	}
 
-		noteMsg := fmt.Sprintf("🐱 [旅行守护者] 猫咪旅行归来，自动收割 +%d 积分！已再次启程奔赴「%s」~", credit, locName)
-		if g.cfg.OnNote != nil {
-			g.cfg.OnNote("info", noteMsg)
-		}
+	st.State = travelSt.State
 
-		// 根据剩余时间自适应休眠
-		wait := time.Duration(remSeconds)*time.Second + jitterSeconds(10, 30)
-		if wait < g.cfg.MinInterval {
-			wait = g.cfg.MinInterval
-		}
-		return wait
-
-	case "idle":
-		// 猫咪闲置，自动派遣出发
-		newSt, departErr := g.client.DepartTravel(cred, 1)
-		if departErr != nil {
-			g.setError("自动派遣旅行失败: " + departErr.Error())
-			return g.cfg.MinInterval
-		}
-
-		locName := "咖啡馆"
-		remSeconds := int64(1800)
-		if newSt != nil {
-			if newSt.Location != nil {
-				locName = newSt.Location.Name
-			}
-			if newSt.ArriveAt > newSt.ServerNow {
-				remSeconds = newSt.ArriveAt - newSt.ServerNow
-			}
-		}
-
-		g.mu.Lock()
-		g.status.LastAction = "depart"
-		g.status.LastActionAt = time.Now()
-		g.status.LastActionDetail = fmt.Sprintf("派遣前往 %s", locName)
-		g.mu.Unlock()
-
-		noteMsg := fmt.Sprintf("🐱 [旅行守护者] 检测到猫咪闲置，已自动派遣启程前往「%s」旅行！", locName)
-		if g.cfg.OnNote != nil {
-			g.cfg.OnNote("info", noteMsg)
-		}
-
-		wait := time.Duration(remSeconds)*time.Second + jitterSeconds(10, 30)
-		if wait < g.cfg.MinInterval {
-			wait = g.cfg.MinInterval
-		}
-		return wait
-
+	switch travelSt.State {
+	case "arrived", "idle":
+		// Background checks are read-only. The user may act explicitly from the panel.
+		return g.cfg.MaxInterval
 	case "traveling":
 		// 正在旅行中，计算剩余时间并休眠到站
-		rem := st.ArriveAt - st.ServerNow
+		rem := travelSt.ArriveAt - travelSt.ServerNow
 		if rem <= 0 {
 			// 可能刚到达或服务端尚未翻转状态，短时间后再次探测
 			return g.cfg.MinInterval + jitterSeconds(5, 15)
@@ -258,37 +353,11 @@ func (g *TravelGuardian) checkOnce(ctx context.Context) time.Duration {
 	}
 }
 
-// runDailySweep 执行每日跨天后台静默任务扫荡。
-func (g *TravelGuardian) runDailySweep(cred credential.Credential, today string) {
-	g.mu.Lock()
-	// 先标记已扫荡，防止并发重复触发
-	g.status.LastDailySweepDate = today
-	g.mu.Unlock()
-
-	summary, err := g.client.SweepAll(cred)
-	if err != nil {
-		g.mu.Lock()
-		g.status.LastError = "每日任务自动扫荡异常: " + err.Error()
-		g.mu.Unlock()
-		return
+func nonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
 	}
-
-	var noteText string
-	if summary.TotalCreditGranted > 0 || summary.TotalEnergyGranted > 0 {
-		noteText = fmt.Sprintf("🌅 [每日守护] 今日成长任务自动扫荡入账：达成 %d 项任务，获得 +%d 积分与 +%d 能量！",
-			summary.TasksCompleted, summary.TotalCreditGranted, summary.TotalEnergyGranted)
-	} else if summary.TasksSkipped > 0 {
-		noteText = fmt.Sprintf("🌅 [每日守护] 今日成长任务巡检完毕：此前已领 %d 项日常（当前无需重复领奖）。", summary.TasksSkipped)
-	} else {
-		noteText = "🌅 [每日守护] 今日成长任务巡检完毕：当前账号已是最新状态。"
-	}
-	if summary.CompensationNotice != "" {
-		noteText += fmt.Sprintf("（%s）", summary.CompensationNotice)
-	}
-
-	if g.cfg.OnNote != nil {
-		g.cfg.OnNote("info", noteText)
-	}
+	return b
 }
 
 func (g *TravelGuardian) setError(errStr string) {

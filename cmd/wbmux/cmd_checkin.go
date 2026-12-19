@@ -8,6 +8,7 @@ import (
 	"github.com/HMuSeaB/wbmux/internal/checkin"
 	"github.com/HMuSeaB/wbmux/internal/config"
 	"github.com/HMuSeaB/wbmux/internal/credential"
+	"github.com/HMuSeaB/wbmux/internal/multicheckin"
 	"github.com/HMuSeaB/wbmux/internal/variant"
 )
 
@@ -27,6 +28,7 @@ func cmdCheckin(args []string) error {
 	c := addCommon(f)
 	f.Alias("h", "help")
 	jsonOut := f.Bool("json", false)
+	all := f.Bool("all", false)
 	help := f.Bool("help", false)
 
 	if err := f.Parse(args); err != nil {
@@ -38,11 +40,14 @@ func cmdCheckin(args []string) error {
 	}
 	if *help {
 		fmt.Fprint(u.w, `用法：
-  wbmux checkin              查看签到状态（只读）
-  wbmux checkin claim        领取今天的积分（会真的动账号状态）
+  wbmux checkin              查看当前账号签到状态（只读）
+  wbmux checkin claim        领取当前账号今天的积分（会真的动账号状态）
+  wbmux checkin --all        查看账号池全部账号的签到状态（只读）
+  wbmux checkin claim --all  为账号池全部国内账号领取今日积分（幂等）
 
 选项:
   --host <cn|intl>   查哪一侧（默认 cn）。签到只在国内侧开放。
+  --all              对多账号池全部账号操作（国际版仅列出，无签到活动）
   --json             原样输出 JSON，便于脚本消费
 
 说明:
@@ -90,6 +95,25 @@ func cmdCheckin(args []string) error {
 		}
 	}
 
+	if *all {
+		if !claim {
+			statuses := multicheckin.ListStatuses(probe, deps)
+			if *jsonOut {
+				return writeJSONTo(u, map[string]any{"accounts": statuses})
+			}
+			u.title("多账号签到状态")
+			printMultiStatuses(u, statuses)
+			return nil
+		}
+		outcomes := multicheckin.Claim(probe, deps, multiRefsFromVault(probe))
+		if *jsonOut {
+			return writeJSONTo(u, map[string]any{"results": outcomes})
+		}
+		u.title("多账号签到")
+		printClaimOutcomes(u, outcomes)
+		return nil
+	}
+
 	if !claim {
 		st, err := checkin.Query(deps, id)
 		if err != nil {
@@ -130,6 +154,109 @@ func cmdCheckin(args []string) error {
 		printCheckinStatus(u, id, *res.Status)
 	}
 	return nil
+}
+
+// multiRefsFromVault 从多账号库读取两侧全部账号，用于批量签到。
+func multiRefsFromVault(probe *variant.Probe) []multicheckin.Ref {
+	var refs []multicheckin.Ref
+	for _, side := range []variant.ID{variant.CN, variant.Intl} {
+		accs, err := credential.ListAccounts(probe, side)
+		if err != nil {
+			continue
+		}
+		for _, a := range accs {
+			refs = append(refs, multicheckin.Ref{Side: string(side), ID: a.ID})
+		}
+	}
+	return refs
+}
+
+func sideDisplayName(s string) string {
+	if b, err := variant.Get(variant.ID(s)); err == nil {
+		return b.DisplayName
+	}
+	return s
+}
+
+func multiOutcomeName(id, nickname, uid string) string {
+	if nickname != "" {
+		return nickname
+	}
+	if uid != "" {
+		return uid
+	}
+	return id
+}
+
+func printMultiStatuses(u *ui, statuses []multicheckin.AccountStatus) {
+	if len(statuses) == 0 {
+		u.hint("账号池里还没有账号。先在界面或通过登录流程添加账号，或先启动一次官方客户端完成自动纳管。")
+		return
+	}
+	for _, st := range statuses {
+		label := sideDisplayName(st.Side) + " · " + multiOutcomeName(st.ID, st.Nickname, st.UID)
+		if st.Active {
+			label += " [当前主账号]"
+		}
+		switch {
+		case st.Err != "":
+			u.kv(label, "查询失败："+st.Err)
+		case st.Checkin == nil:
+			note := st.Note
+			if note == "" {
+				note = "无状态数据"
+			}
+			u.kv(label, note)
+		case !st.Checkin.Active:
+			u.kv(label, "未开签到活动")
+		case st.Checkin.TodayCheckedIn:
+			u.kv(label, fmt.Sprintf("今日已签（+%d 积分）· 连签 %d 天", st.Checkin.TodayCredit, st.Checkin.StreakDays))
+		default:
+			u.kv(label, fmt.Sprintf("今日未签 · 连签 %d 天 · 每日 %d 积分", st.Checkin.StreakDays, st.Checkin.DailyCredit))
+		}
+	}
+}
+
+func printClaimOutcomes(u *ui, outcomes []multicheckin.ClaimOutcome) {
+	if len(outcomes) == 0 {
+		u.hint("账号池里还没有账号。")
+		return
+	}
+	claimed, already, skipped, failed, credit := 0, 0, 0, 0, 0
+	for _, o := range outcomes {
+		label := sideDisplayName(o.Side) + " · " + multiOutcomeName(o.ID, o.Nickname, o.UID)
+		switch {
+		case o.Error != "":
+			failed++
+			u.kv(label, "失败："+o.Error)
+		case o.Skipped == "inactive":
+			skipped++
+			u.kv(label, "跳过：国际版没有每日签到活动")
+		case o.AlreadyCheckedIn:
+			already++
+			msg := o.Message
+			if msg == "" {
+				msg = "今日已签，未重复领取"
+			}
+			u.kv(label, msg)
+		default:
+			claimed++
+			credit += o.Credit
+			u.kv(label, fmt.Sprintf("领取成功 +%d 积分", o.Credit))
+		}
+	}
+	u.blank()
+	summary := fmt.Sprintf("汇总：成功领取 %d 个，已签过 %d 个", claimed, already)
+	if skipped > 0 {
+		summary += fmt.Sprintf("，跳过 %d 个", skipped)
+	}
+	if failed > 0 {
+		summary += fmt.Sprintf("，失败 %d 个", failed)
+	}
+	if credit > 0 {
+		summary += fmt.Sprintf("，共得 %d 积分", credit)
+	}
+	u.info(summary + "。")
 }
 
 // pinnedExe 返回用户钉住的客户端主程序（命令行优先于设置文件）。

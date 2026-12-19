@@ -103,7 +103,7 @@
         <div class="hero-card-head">
           <div class="hero-title">
             <svg class="ico" style="color:var(--brand)" aria-hidden="true"><use href="#i-server"/></svg>
-            无缝模式：国际免费大模型快速注入
+            无缝模式：手动选择模型后注入
           </div>
           <div style="display:flex;align-items:center;gap:8px">
             <span class="hero-badge" id="telemetry-badge" style="background:rgba(74,157,106,0.18);color:var(--ok);border:1px solid rgba(74,157,106,0.3)" title="后台自适应遥测守护进行中：自动上报活跃心跳与持久化设备指纹，杜绝被服务端风控判定脱机">
@@ -114,17 +114,18 @@
           </div>
         </div>
         <div class="hero-desc">
-          把国际端限时免费模型注入国内客户端，零成本用国际大模型；注入后重启客户端生效。
+          在下方「所有账号模型 → 主账号桌面端」手动勾选需要的模型并保存注入（不再自动注入免费模型）；注入后重启客户端生效。
         </div>
         <div class="hero-actions">
-          <button class="btn-hero" id="btn-inject" title="把国际限时免费模型注入国内客户端（经本机代理转发、扣国际额度）">
+          <button class="btn-hero" id="btn-inject" title="把当前已手动勾选的模型同步注入国内客户端（不再自动勾选限免模型）">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-up"/></svg>
-            一键注入免费模型到国内端
+            同步已选模型到国内端
           </button>
           <button class="ghost" id="btn-hero-restart" title="重启国内客户端使新注入的模型生效">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>
             重启客户端生效
           </button>
+          <span class="hint">仅查询模型清单；已停用可能扣费的探针。</span>
           <details class="hero-more">
             <summary>更多操作</summary>
             <div class="hero-more-body">
@@ -135,10 +136,6 @@
               <button class="ghost" id="btn-hero-both" title="两侧各用各的安装同时启动（国内管小程序，国际用模型）">
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#i-swap"/></svg>
                 双开两侧客户端
-              </button>
-              <button class="ghost" id="btn-probe" title="两侧各发一条最小消息，验证通路与扣费">
-                <svg class="ico ico-sm" aria-hidden="true"><use href="#i-play"/></svg>
-                一键测试通路
               </button>
             </div>
           </details>
@@ -461,6 +458,23 @@
         <code id="chat-proxy-describe" style="color:var(--ink-1);background:rgba(255,255,255,0.06);padding:2px 6px;border-radius:4px">纯直连</code>
       </div>
     </div>
+  </section>
+  <section id="acct-route-sec" style="margin-top:24px">
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-swap"/></svg>所有账号模型 → 主账号桌面端</h2>
+    <p class="sub">
+      把账号池里<strong>任意账号</strong>（当前主账号、其他国内账号、国际版账号）的可用模型，经本机代理路由到
+      <strong>国内主账号的桌面端</strong>使用：勾选模型后点击「保存勾选并注入」，条目会以
+      <code>wbmux-acct-</code> 前缀写入国内客户端 <code>models.json</code>；请求按该账号自己的凭据转发到对应后端，
+      消耗的是模型所属账号的额度，与主账号互不抢占。
+    </p>
+    <div class="row" style="margin-top:12px">
+      <button id="btn-acct-models-add-cn" title="添加一个国内版账号到多账号池（不抢占当前主账号）">＋ 添加国内账号</button>
+      <button id="btn-acct-models-add-intl" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
+      <button id="btn-acct-models-refresh">刷新账号模型清单</button>
+      <button class="primary" id="btn-acct-models-inject" disabled>保存勾选并注入</button>
+      <span class="hint" id="acct-models-note" style="margin:0"></span>
+    </div>
+    <div id="acct-models-body" style="margin-top:14px"></div>
   </section>
 
     </div>
@@ -837,6 +851,29 @@
           基于逆向提取的 Desktop 5.5.6 事件族、Web 遥测与小程序事件链，<strong>无需打开桌面客户端、无需人工点按界面</strong>，一键点亮领奖。
         </p>
 
+        <!-- 所有国内账号成长概览 -->
+        <div id="growth-accounts-panel" style="margin-bottom:16px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <h3 style="font-size:13.5px;font-weight:650;color:var(--ink);margin:0">所有国内账号成长概览</h3>
+            <div class="row" style="gap:8px;flex-wrap:wrap;margin:0">
+              <button class="ghost" id="btn-growth-acct-refresh">刷新账号列表</button>
+              <button class="ghost" id="btn-growth-acct-add-cn">＋ 添加国内账号</button>
+              <button class="ghost" id="btn-growth-acct-claim-selected" disabled>领取选中账号奖励</button>
+              <button class="ghost" id="btn-growth-acct-sweep-selected" disabled>扫荡选中账号</button>
+              <button class="ghost" id="btn-growth-acct-claim-all">领奖全部账号</button>
+              <button class="ghost" id="btn-growth-acct-sweep-all">扫荡全部账号</button>
+            </div>
+          </div>
+          <div class="row" style="margin:0 0 8px 0;gap:8px;align-items:center">
+            <label style="font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:5px;cursor:pointer;user-select:none">
+              <input type="checkbox" id="chk-growth-acct-select-all" style="margin:0">
+              全选
+            </label>
+            <span class="hint" id="growth-acct-note" style="margin:0"></span>
+          </div>
+          <div id="growth-acct-list" style="display:flex;flex-direction:column;gap:8px"><div class="hint">正在读取国内账号成长概览…</div></div>
+        </div>
+
         <!-- 官方异常故障补偿预警横幅 (默认隐藏，查到 pending 时激活) -->
         <div id="growth-comp-banner" class="growth-comp-banner" hidden>
           <div style="display:flex;align-items:center;gap:10px">
@@ -960,7 +997,7 @@
                 <button type="button" id="btn-buddy-travel-action" class="primary" style="padding:4px 12px;font-size:11.5px;font-weight:600">
                   ✈️ 自动打理旅行
                 </button>
-                <span id="growth-guardian-badge" class="growth-task-tag" style="background:rgba(34,197,94,0.12);color:#22c55e;font-size:11px" title="后台全天候自适应守护运行中：到站自动收割积分并再次出发，每日首次登录自动静默扫荡">
+                <span id="growth-guardian-badge" class="growth-task-tag" style="background:rgba(34,197,94,0.12);color:#22c55e;font-size:11px" title="后台只读巡检，不自动派遣、领取或扫荡">
                   🟢 后台自动收割中
                 </span>
               </div>
@@ -970,8 +1007,11 @@
 
         <!-- 17项任务矩阵列表 -->
         <div style="margin-top:20px">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-            <h3 style="font-size:13.5px;font-weight:650;color:var(--ink);margin:0">全量成长任务矩阵 (17项自动化 + 1项微信捐赠)</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:10px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <h3 style="font-size:13.5px;font-weight:650;color:var(--ink);margin:0">全量成长任务矩阵 (17项自动化 + 1项微信捐赠)</h3>
+              <span class="pill ghost" id="growth-view-account-label" style="font-size:11px">当前查看：主账号（当前活跃账号）</span>
+            </div>
             <span style="font-size:11.5px;color:var(--ink-3)" id="growth-task-count">加载中…</span>
           </div>
 
@@ -1016,20 +1056,36 @@
       签到目前只在国内侧开放，国际侧接口在、活动没开。
     </p>
     <p class="sub">
-      <strong>打开 wbmux 就自动签了</strong>，不用切到这一页——先查状态，
-      只有今天还没签才领；已签过就只记下状态、不再重复领。
-      这一页是给你看结果的：今天签没签、连了几天、还剩多少。
+      打开 wbmux 仅查询今日签到状态。领取积分需要手动点击。
     </p>
     <div class="row" style="margin-top:14px">
       <button id="btn-checkin-refresh">刷新状态</button>
       <button class="primary" id="btn-checkin-claim" disabled>领取今日积分</button>
+    </div>
+    <div id="checkin-body" style="margin-top:14px"></div>
+  </section>
+  <section style="margin-top:24px">
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-layers"/></svg>多账号每日签到</h2>
+    <p class="sub">
+      账号池里的<strong>每个国内版账号</strong>各自持有凭据、各自查询/领取签到积分；
+      已签过的账号按幂等成功处理，不会重复领。国际版账号只显示状态（国际版没有每日签到活动）。
+    </p>
+    <p class="sub">
+      打开界面只查询状态，不会替任何账号领取。可手动勾选要领取的账号。
+    </p>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="btn-multi-checkin-add-account" title="添加一个国内版账号到多账号池（不抢占当前主账号）">＋ 添加国内账号</button>
+      <button class="primary" id="btn-multi-checkin-add-intl-account" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
+      <button id="btn-multi-checkin-refresh">刷新账号签到状态</button>
+      <button class="primary" id="btn-multi-checkin-claim-selected" disabled>领取选中账号</button>
+      <button id="btn-multi-checkin-claim-all">全部领取（幂等）</button>
       <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input type="checkbox" id="chk-checkin-auto" style="margin:0">
-        打开界面时自动签到
+        <input type="checkbox" id="chk-multi-checkin-select-all" style="margin:0">
+        全选国内账号
       </label>
     </div>
-    <div id="checkin-auto-note" style="margin-top:10px"></div>
-    <div id="checkin-body" style="margin-top:14px"></div>
+    <div id="multi-checkin-note" style="margin-top:10px"></div>
+    <div id="multi-checkin-body" style="margin-top:12px"></div>
   </section>
   <section style="margin-top:24px">
     <h2><svg class="ico-sm" aria-hidden="true" style="color:var(--brand)"><use href="#i-zap"/></svg>国际版每日活跃打卡 (次日自动发放 +30 积分)</h2>
@@ -1037,37 +1093,20 @@
       国际版（WorkBuddy / CodeBuddy International）不设静态签到接口，而是通过<strong>每日有效桌面问答会话</strong>核算活跃度。官方在次日凌晨跑批统一发放 <strong>+30 积分</strong>，并累计连续活跃进度（可阶梯兑换 50~150 积分）。
     </p>
     <p class="sub">
-      如果你当天未通过客户端对话，或自选模型未走官方桌面链路，可在此<strong>完整跑一次模拟对话</strong>：后端将携带官方 8 大桌面身份头，自动动态匹配当前官方免积分模型（如 <code>hy4free</code> 等），完整走完流式交互并上报 6 项遥测事件闭环。
+      本页仅查询状态，不模拟活跃或发送测试会话。
     </p>
     <div class="row" style="margin-top:14px">
-      <button class="primary" id="btn-checkin-intl-simulate" style="background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff">
-        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-zap"/></svg> 模拟今日活跃对话 (+30 积分)
-      </button>
-      <span class="hint" id="checkin-intl-simulate-hint" style="margin:0"></span>
+      <button id="btn-intl-active-refresh">刷新国际账号活跃状态</button>
+      <button class="ghost" id="btn-intl-active-add-account" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
+      <span class="hint" id="intl-active-hint" style="margin:0"></span>
     </div>
-    <div id="checkin-intl-simulate-box" style="margin-top:14px" hidden></div>
+    <div id="intl-active-note" style="margin-top:10px"></div>
+    <div id="intl-active-body" style="margin-top:12px"></div>
+    <div id="intl-active-result" style="margin-top:12px" hidden></div>
   </section>
   <section>
-    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-clock"/></svg>自动签到的边界</h2>
-    <p class="sub">
-      自动签到会<strong>改账号状态</strong>（领积分、改连签天数），是 wbmux 里少数几个
-      会写远端的地方，所以它的行为被限制得很死：
-    </p>
-    <p class="sub">
-      <strong>只在「今天还没签」时才领。</strong>已签过、没开活动、或者状态根本查不到
-      （没登录 / 断网），都<strong>一个请求都不发</strong>——宁可什么都不做，也不在
-      看不清状态的时候乱改账号。判断放在服务端做，不靠页面自己算。
-    </p>
-    <p class="sub">
-      <strong>每天会自己刷新。</strong>「今天签了没」由后端按自然日判定，跨过午夜就
-      自动变成"没签"，第二天打开界面会重新领——不需要你做任何事，也不需要 wbmux
-      常驻后台。
-    </p>
-    <p class="sub">
-      不想要自动的，把上面的勾去掉。关掉之后连一次查询都不会发。
-      想在固定时刻领（比如每天 9 点），用命令行 <code>wbmux checkin claim</code>
-      交给系统任务计划程序，它同样是幂等的：签过就如实回报，不会重复领也不会报错。
-    </p>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-clock"/></svg>签到与领取</h2>
+    <p class="sub">启动和刷新均不领取积分。旧版的自动签到设置不再生效。</p>
   </section>
     </div>
     <div data-page="recycle" hidden>

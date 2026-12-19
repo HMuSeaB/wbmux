@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/HMuSeaB/wbmux/internal/safefile"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,6 +81,9 @@ func (a Account) Redact() RedactedAccount {
 var vaultMu sync.Mutex
 
 func accountsFilePath(side variant.ID) (string, error) {
+	if side != variant.CN && side != variant.Intl {
+		return "", fmt.Errorf("invalid account side: %q", side)
+	}
 	dir, err := config.Dir()
 	if err != nil {
 		return "", err
@@ -108,12 +112,21 @@ func listAccountsLocked(p *variant.Probe, side variant.ID) ([]Account, error) {
 	var list []Account
 	raw, err := os.ReadFile(fpath)
 	if err == nil {
-		_ = json.Unmarshal(raw, &list)
+		if err := json.Unmarshal(raw, &list); err != nil || list == nil {
+			return nil, fmt.Errorf("invalid %s vault; refusing overwrite", side)
+		}
+		return list, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 
-	// 零配置平滑迁移：若账号库为空，自动检查官方当前已有凭据
+	// 零配置平滑迁移：若账号库为空，自动检查官方当前已有凭据。
+	// 国内版 5.6+ 的凭据是加密信封，Read 只能拿到 ErrSealed，需回退 Resolve 借客户端运行时解开。
 	if len(list) == 0 && p != nil {
 		curr, err := Read(p, side)
+		if err != nil && errors.Is(err, ErrSealed) {
+			curr, err = Resolve(p, side)
+		}
 		if err == nil && curr.Token != "" && (strings.HasPrefix(curr.Token, "eyJ") || len(curr.Token) >= 30) {
 			name := curr.Nickname
 			if name == "" {
@@ -134,7 +147,9 @@ func listAccountsLocked(p *variant.Probe, side variant.ID) ([]Account, error) {
 				Active:           true,
 			}
 			list = append(list, initAcc)
-			_ = saveListLocked(side, list)
+			if err := saveListLocked(side, list); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -166,6 +181,13 @@ func SaveAccount(p *variant.Probe, side variant.ID, acc Account, setAsActive boo
 	}
 	acc.Side = string(side)
 	acc.UpdatedAt = now
+
+	// Never merge on a stored ID when both identities are known and differ.
+	for _, existing := range list {
+		if existing.ID == acc.ID && existing.UID != "" && acc.UID != "" && existing.UID != acc.UID {
+			return nil, errors.New("账号 ID 对应不同的 UID，拒绝合并")
+		}
+	}
 
 	// 检查是否已有活跃账号，若当前列表为空，则强制设为 active
 	if len(list) == 0 {
@@ -287,46 +309,45 @@ func SwitchAccount(p *variant.Probe, side variant.ID, accountID string) (*Accoun
 	return target, nil
 }
 
-// DeleteAccount 从凭据库中移除指定账号。
-// 若删除的是当前激活账号，且库中还有其他账号，会自动激活剩余的第一个账号。
+var ErrAccountNotFound = errors.New("未找到指定账号")
+var ErrDeletedDesktopSync = errors.New("账号已从本地保险库删除，但桌面凭据同步失败")
+
+// DeleteAccount removes exactly the named vault account without initiating migration.
 func DeleteAccount(p *variant.Probe, side variant.ID, accountID string) error {
 	vaultMu.Lock()
 	defer vaultMu.Unlock()
-
-	list, err := listAccountsLocked(p, side)
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return ErrAccountNotFound
+	}
+	list, err := listAccountsLocked(nil, side)
 	if err != nil {
 		return err
 	}
-
-	newList := make([]Account, 0, len(list))
-	wasActive := false
-	for _, a := range list {
-		if a.ID == accountID {
-			if a.Active {
-				wasActive = true
-			}
-			continue
-		}
-		newList = append(newList, a)
-	}
-
-	if wasActive && len(newList) > 0 {
-		newList[0].Active = true
-		if p != nil {
-			cred := Credential{
-				Token:              newList[0].Token,
-				RefreshToken:       newList[0].RefreshToken,
-				UID:                newList[0].UID,
-				Nickname:           newList[0].Nickname,
-				Domain:             newList[0].Domain,
-				ExpiresAtMs:        newList[0].ExpiresAt,
-				RefreshExpiresAtMs: newList[0].RefreshExpiresAt,
-			}
-			_ = Write(p, side, cred)
+	idx := -1
+	for i := range list {
+		if list[i].ID == accountID {
+			idx = i
+			break
 		}
 	}
-
-	return saveListLocked(side, newList)
+	if idx < 0 {
+		return ErrAccountNotFound
+	}
+	active := list[idx].Active
+	next := append(list[:idx], list[idx+1:]...)
+	if active && len(next) > 0 {
+		next[0].Active = true
+	}
+	if err := saveListLocked(side, next); err != nil {
+		return err
+	}
+	if active && len(next) > 0 && p != nil {
+		if err := Write(p, side, CredentialOfAccount(next[0])); err != nil {
+			return fmt.Errorf("%w: %w", ErrDeletedDesktopSync, err)
+		}
+	}
+	return nil
 }
 
 func saveListLocked(side variant.ID, list []Account) error {
@@ -339,9 +360,15 @@ func saveListLocked(side variant.ID, list []Account) error {
 	if err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", fpath, time.Now().UnixNano())
-	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+	old, err := os.ReadFile(fpath)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return os.Rename(tmp, fpath)
+	if err == nil {
+		var prev []Account
+		if e := json.Unmarshal(old, &prev); e != nil || prev == nil {
+			return errors.New("invalid vault; refusing overwrite")
+		}
+	}
+	return safefile.Replace(fpath, old, raw, ".bak")
 }

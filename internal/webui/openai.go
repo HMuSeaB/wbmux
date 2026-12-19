@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/config"
+	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/custommodels"
 	"github.com/HMuSeaB/wbmux/internal/modelradar"
 	"github.com/HMuSeaB/wbmux/internal/models"
@@ -84,19 +86,136 @@ type upstreamRoute struct {
 	Model string
 	// TargetVariant 记录目标官方后端（variant.CN 或 variant.Intl，默认 Intl）。
 	TargetVariant variant.ID
+	// AccountRoute 为真表示命中 wbmux-acct- 前缀：用“其他账号”的凭据路由。
+	AccountRoute bool
+	// AccountSide / AccountID 指定账号路由命中的账号（AccountRoute 为真时有效）。
+	AccountSide variant.ID
+	AccountID   string
+	Rejection   string // reserved but no longer authorized; never use official fallback
+}
+
+// resolveAccountRoute 解析 "wbmux-acct-<side>-<accountID>-<modelID>" 条目。
+//
+// accountID 与 modelID 都可能自带连字符（例如 acc_ + 带连字符的 UID），
+// 因此不能简单按 "-" 切分：这里拿账号池里已知的账号 ID 做最长前缀匹配。
+func (s *Server) resolveAccountRoute(clientModel string) (upstreamRoute, bool) {
+	m := clientModel
+	for strings.HasPrefix(m, customLocalPrefix) {
+		m = strings.TrimPrefix(m, customLocalPrefix)
+	}
+	m = strings.TrimSpace(m)
+	if !strings.HasPrefix(m, custommodels.IDPrefixAccount) {
+		return upstreamRoute{}, false
+	}
+	rest := strings.TrimPrefix(m, custommodels.IDPrefixAccount)
+	sideStr, tail, ok := strings.Cut(rest, "-")
+	if !ok || strings.TrimSpace(tail) == "" {
+		return upstreamRoute{
+			Label:         "账号路由（条目格式无效）",
+			AccountRoute:  true,
+			TargetVariant: variant.Intl,
+		}, true
+	}
+	var side variant.ID
+	switch strings.ToLower(strings.TrimSpace(sideStr)) {
+	case string(variant.CN):
+		side = variant.CN
+	case string(variant.Intl):
+		side = variant.Intl
+	default:
+		return upstreamRoute{
+			Label:         "账号路由（档位无效：" + sideStr + "）",
+			AccountRoute:  true,
+			TargetVariant: variant.Intl,
+		}, true
+	}
+
+	match := func(sd variant.ID) (credential.Account, string, bool) {
+		accounts, err := credential.ListAccounts(nil, sd)
+		if err != nil {
+			return credential.Account{}, "", false
+		}
+		bestIdx, bestLen := -1, -1
+		for i := range accounts {
+			id := accounts[i].ID
+			if id == "" {
+				continue
+			}
+			if strings.HasPrefix(tail, id+"-") && len(id) > bestLen {
+				bestIdx, bestLen = i, len(id)
+			}
+		}
+		if bestIdx < 0 {
+			return credential.Account{}, "", false
+		}
+		modelID := strings.TrimSpace(tail[bestLen+1:])
+		if modelID == "" {
+			return credential.Account{}, "", false
+		}
+		return accounts[bestIdx], modelID, true
+	}
+
+	acc, modelID, found := match(side)
+	if !found {
+		return upstreamRoute{
+			Label:         "账号路由（未找到账号）",
+			Model:         strings.TrimSpace(tail),
+			AccountRoute:  true,
+			AccountSide:   side,
+			TargetVariant: side,
+		}, true
+	}
+
+	cfg, err := config.Load()
+	permitted := false
+	if err == nil {
+		for _, sel := range cfg.AccountModelSelections[accountCacheKey(side, acc.ID)] {
+			if strings.EqualFold(strings.TrimSpace(sel), modelID) {
+				permitted = true
+				break
+			}
+		}
+	}
+	if !permitted {
+		return upstreamRoute{
+			Label:         "账号路由（该账号未勾选此模型）",
+			Model:         modelID,
+			AccountSide:   side,
+			TargetVariant: side,
+			AccountRoute:  true,
+		}, true
+	}
+	label := "账号路由"
+	if name := strings.TrimSpace(acc.Nickname); name != "" {
+		label += "(" + name + ")"
+	} else if uid := strings.TrimSpace(acc.UID); uid != "" {
+		label += "(" + uid + ")"
+	}
+	return upstreamRoute{
+		Label:         label,
+		Model:         modelID,
+		TargetVariant: side,
+		AccountRoute:  true,
+		AccountSide:   side,
+		AccountID:     acc.ID,
+	}, true
 }
 
 // resolveRoute 把客户端发来的 model 解析成一条路由。
 //
 // 顺序很重要：先剥客户端那层 custom-local: 前缀，再按**最长**的提供方前缀
 // 匹配（否则 p1 会把 p10 的条目吃掉），接着识别国内端前缀 wbmux-cn-，最后才落到内置国际后端。
-// 认不出来的名字一律按内置后端处理——外部工具直连时用的就是官方 id。
+// 保留普通官方 ID 的直连语义；未知的自定义条目不允许落到官方账号。
 func resolveRoute(clientModel string, providers []config.Provider) upstreamRoute {
-	m := clientModel
-	for strings.HasPrefix(m, customLocalPrefix) {
-		m = strings.TrimPrefix(m, customLocalPrefix)
+	m := strings.TrimSpace(clientModel)
+	custom := false
+	for len(m) >= len(customLocalPrefix) && strings.EqualFold(m[:len(customLocalPrefix)], customLocalPrefix) {
+		custom = true
+		m = strings.TrimSpace(m[len(customLocalPrefix):])
 	}
-	m = strings.TrimSpace(m)
+	deny := func() upstreamRoute {
+		return upstreamRoute{Model: m, Label: "自定义模型不可用", Rejection: "该自定义模型未在当前配置中登记或已移除，请重新同步模型；未发送请求。"}
+	}
 
 	// 提供方按前缀长度降序，避免 p1 抢先匹配 p10。
 	sorted := append([]config.Provider(nil), providers...)
@@ -110,9 +229,17 @@ func resolveRoute(clientModel string, providers []config.Provider) upstreamRoute
 		}
 		if strings.HasPrefix(m, p.EntryPrefix()) {
 			model := strings.TrimPrefix(m, p.EntryPrefix())
-			if model == "" {
-				break // 只有前缀没有模型名：当认不出来处理
+			approved := false
+			for _, registered := range p.Models {
+				if model != "" && model == strings.TrimSpace(registered) {
+					approved = true
+					break
+				}
 			}
+			if !approved || p.BaseURL == "" {
+				return deny()
+			}
+
 			return upstreamRoute{
 				Label:    p.Name,
 				Endpoint: ensureChatCompletionsPath(p.BaseURL),
@@ -123,10 +250,20 @@ func resolveRoute(clientModel string, providers []config.Provider) upstreamRoute
 		}
 	}
 
+	if strings.HasPrefix(strings.ToLower(m), config.ProviderIDPrefix) {
+		return deny()
+	}
+	if custom && !strings.HasPrefix(m, custommodels.IDPrefix) && !strings.HasPrefix(m, custommodels.IDPrefixCN) && !strings.HasPrefix(m, custommodels.IDPrefixAccount) {
+		return deny()
+	}
+
 	// 优先识别国内端前缀 wbmux-cn-
 	if strings.HasPrefix(m, custommodels.IDPrefixCN) {
 		model := strings.TrimPrefix(m, custommodels.IDPrefixCN)
 		model = strings.TrimSpace(model)
+		if strings.HasPrefix(strings.ToLower(model), config.ProviderIDPrefix) {
+			return deny()
+		}
 		if model != "" {
 			if strings.EqualFold(model, "hy4") || strings.EqualFold(model, "hy4free") {
 				return upstreamRoute{
@@ -141,9 +278,13 @@ func resolveRoute(clientModel string, providers []config.Provider) upstreamRoute
 				TargetVariant: variant.CN,
 			}
 		}
+		return deny()
 	}
 
 	normalized := normalizeModelName(m)
+	if strings.HasPrefix(strings.ToLower(normalized), config.ProviderIDPrefix) {
+		return deny()
+	}
 	if isAutoFreeAlias(normalized) {
 		fastest, _ := modelradar.Default().FastestFreeModel("deepseek-chat")
 		return upstreamRoute{
@@ -241,7 +382,8 @@ func ensureChatCompletionsPath(baseURL string) string {
 // upstreamRequest 是改写后的转发请求。
 type upstreamRequest struct {
 	// Body 是发往上游的请求体。
-	Body map[string]any
+	Body        map[string]any
+	ClientModel string // retain origin markers for authorization, before normalization
 	// Model 是还原后的官方模型名（日志与错误信息用）。
 	Model string
 	// ClientStream 记录调用方原本要不要流式，决定我们是边收边转还是聚合。
@@ -277,6 +419,7 @@ func buildUpstreamBody(raw []byte) (upstreamRequest, error) {
 	}
 
 	name, _ := body["model"].(string)
+	out.ClientModel = strings.TrimSpace(name)
 	out.Model = normalizeModelName(name)
 	if out.Model == "" {
 		return out, fmt.Errorf("缺少 model")
@@ -592,7 +735,16 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	// 路由：客户端发来的 model 决定这次转给谁——内置国际后端，还是
 	// 用户自备的 OpenAI 兼容端点（BYOK 卡片）。两者共用后面整条转发路径，
 	// 差别只有端点、凭据头与模型名。
-	route := resolveRoute(up.Model, s.providers())
+	route := resolveRoute(up.ClientModel, s.providers())
+	// 其他账号模型路由条目（wbmux-acct-<side>-<accountID>-<modelID>）：
+	// 需要读账号池做最长前缀匹配，单独解析后覆盖默认路由。
+	if ar, ok := s.resolveAccountRoute(up.ClientModel); ok {
+		route = ar
+	}
+	if route.Rejection != "" {
+		writeOpenAIError(w, http.StatusNotFound, route.Rejection)
+		return
+	}
 	up.Body["model"] = route.Model
 
 	// 先记"收到"，再转发：这样卡在上游的请求在界面上也看得见
@@ -609,8 +761,60 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	// 自备提供方只用卡片里的 key。
 	headers := map[string]string{}
 	if route.Provider == nil {
-		// 内置官方后端：按 TargetVariant 自动分流国内端与国际端
-		if route.TargetVariant == variant.CN {
+		if route.AccountRoute {
+			// 其他账号模型路由：使用该账号自己的凭据，发往其所属后端。
+			if route.AccountID == "" {
+				msg := "账号路由失败：" + route.Label + "（注入条目对应的账号可能已被删除，请重新勾选并注入）"
+				s.note(ProxyLogEntry{Level: "bad", Model: route.Model, Tools: up.Tools,
+					Text: "拒绝请求：" + msg})
+				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
+				return
+			}
+			acc, ferr := credential.FindAccount(s.probe(), route.AccountSide, route.AccountID)
+			if ferr != nil || acc == nil {
+				errText := "账号不存在"
+				if ferr != nil {
+					errText = ferr.Error()
+				}
+				msg := "账号路由失败：读取账号凭据失败：" + compactError(errText)
+				s.note(ProxyLogEntry{Level: "bad", Model: route.Model, Tools: up.Tools,
+					Text: "拒绝请求：" + msg})
+				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
+				return
+			}
+			nowMs := time.Now().UnixMilli()
+			if fresh, _, eerr := credential.EnsureFreshAccount(r.Context(), probeHTTPClient(), s.probe(), route.AccountSide, route.AccountID, 2*time.Minute); eerr == nil {
+				acc = &fresh
+			} else if acc.ExpiresAt > 0 && acc.ExpiresAt <= nowMs {
+				msg := "账号路由失败：账号凭据已过期且自动刷新失败：" + compactError(eerr.Error())
+				s.note(ProxyLogEntry{Level: "bad", Model: route.Model, Tools: up.Tools,
+					Text: "拒绝请求：" + msg})
+				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
+				return
+			}
+			cred := credential.CredentialOfAccount(*acc)
+			if strings.TrimSpace(cred.Token) == "" {
+				msg := "账号路由失败：该账号没有可用的 AccessToken"
+				s.note(ProxyLogEntry{Level: "bad", Model: route.Model, Tools: up.Tools,
+					Text: "拒绝请求：" + msg})
+				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
+				return
+			}
+			if route.AccountSide == variant.CN {
+				route.Endpoint = s.domesticEndpoint() + chatCompletionsPath
+				for k, v := range usage.CNCommonHeaders() {
+					headers[k] = v
+				}
+			} else {
+				route.Endpoint = s.upstreamBase() + chatCompletionsPath
+				for k, v := range usage.IntlCommonHeaders() {
+					headers[k] = v
+				}
+			}
+			headers["Authorization"] = "Bearer " + cred.Token
+			headers["X-User-Id"] = cred.UID
+		} else if route.TargetVariant == variant.CN {
+			// 内置官方后端：按 TargetVariant 自动分流国内端与国际端
 			cred, err := s.domesticCred(s.probe())
 			if err != nil || cred.Token == "" {
 				errText := "国内侧凭据不可用"
@@ -800,6 +1004,9 @@ func (s *Server) aggregateChat(w http.ResponseWriter, upstream io.Reader, starte
 	var served string
 	var finish string
 	var content strings.Builder
+	// 思考链与非流式聚合：上游 SSE 的 reasoning_content 必须保留下来，
+	// 否则客户端走 stream:false 时会丢掉全部思考内容（2026-12-18）。
+	var reasoning strings.Builder
 	var promptTok, completionTok int
 	var credit float64
 	toolCalls := map[int]*toolCallAcc{}
@@ -821,8 +1028,10 @@ func (s *Server) aggregateChat(w http.ResponseWriter, upstream io.Reader, starte
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
-					Content   string `json:"content"`
-					ToolCalls []struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					ToolCalls        []struct {
 						Index    *int   `json:"index"`
 						ID       string `json:"id"`
 						Type     string `json:"type"`
@@ -847,6 +1056,11 @@ func (s *Server) aggregateChat(w http.ResponseWriter, upstream io.Reader, starte
 		}
 		for _, ch := range chunk.Choices {
 			content.WriteString(ch.Delta.Content)
+			if ch.Delta.ReasoningContent != "" {
+				reasoning.WriteString(ch.Delta.ReasoningContent)
+			} else if ch.Delta.Reasoning != "" {
+				reasoning.WriteString(ch.Delta.Reasoning)
+			}
 			if ch.FinishReason != "" {
 				finish = ch.FinishReason
 			}
@@ -886,6 +1100,9 @@ func (s *Server) aggregateChat(w http.ResponseWriter, upstream io.Reader, starte
 	}
 
 	msg := map[string]any{"role": "assistant", "content": content.String()}
+	if reasoning.Len() > 0 {
+		msg["reasoning_content"] = reasoning.String()
+	}
 	finishReason := "stop"
 	if len(toolOrder) > 0 {
 		calls := make([]map[string]any, 0, len(toolOrder))
@@ -1092,7 +1309,12 @@ func evaluateContextScale(bytesLen int64) contextScale {
 //  3. 可选系统代理（proxiedChatClient）：仅当用户在设置中显式开启 ProxyChatRequests 时才走系统代理，
 //     并享受 netroute 的动态自适应探活保护；
 //  4. Client.Timeout 设为 0（无整体硬截断），生命周期完全由 req.Context() 控制；
-//  5. ResponseHeaderTimeout 设为 300s（允许长深度思考），并共享 KeepAlive 长连接池。
+//  5. ResponseHeaderTimeout 设为 300s（允许长深度思考）；
+//  6. **禁用 HTTP/2 且不复用长连接**（每请求新建连接）。上游 /v2/chat/completions 是长时 SSE 流式接口，
+//     一旦某次请求被调用方取消或上游异常断流，HTTP/2 连接可能进入"TCP 还在、对端不再回帧"的半死状态，
+//     而 Go 的 HTTP/2 连接池仍会把后续请求复用到这条连接上，导致之后所有转发请求都卡死，直到 300s
+//     后报 `http2: timeout awaiting response headers`（同进程内新建连接的探测请求始终正常，即为此症）。
+//     改用 HTTP/1.1 + 每请求新建连接后，各次流式请求彼此隔离，坏连接不会被复用。
 var (
 	directChatClient  = newDirectChatClient()
 	proxiedChatClient = newProxiedChatClient()
@@ -1101,26 +1323,32 @@ var (
 	customChatClient  *http.Client
 )
 
-func newDirectChatClient() *http.Client {
-	t := &http.Transport{
-		Proxy:                 nil, // 显式直连，绝不走任何环境变量或系统代理
+// newChatTransport 构造转发专用的 HTTP/1.1 短连接 Transport，详见上方第 6 条说明。
+func newChatTransport(proxy func(*http.Request) (*url.URL, error)) *http.Transport {
+	return &http.Transport{
+		Proxy:                 proxy,
 		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   20,
-		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
+		DisableKeepAlives:     true,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: time.Second,
 		ResponseHeaderTimeout: 300 * time.Second,
 	}
+}
+
+func newDirectChatClient() *http.Client {
 	return &http.Client{
 		Timeout:   0,
-		Transport: t,
+		Transport: newChatTransport(nil),
 	}
 }
 
 func newProxiedChatClient() *http.Client {
 	t := netroute.Transport()
+	t.ForceAttemptHTTP2 = false
+	t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	t.DisableKeepAlives = true
 	t.ResponseHeaderTimeout = 300 * time.Second
 	return &http.Client{
 		Timeout:   0,
@@ -1135,21 +1363,10 @@ func getCustomChatClient(u *url.URL) *http.Client {
 	if customChatClient != nil && customChatURL == str {
 		return customChatClient
 	}
-	t := &http.Transport{
-		Proxy:                 http.ProxyURL(u),
-		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   20,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: time.Second,
-		ResponseHeaderTimeout: 300 * time.Second,
-	}
 	customChatURL = str
 	customChatClient = &http.Client{
 		Timeout:   0,
-		Transport: t,
+		Transport: newChatTransport(http.ProxyURL(u)),
 	}
 	return customChatClient
 }

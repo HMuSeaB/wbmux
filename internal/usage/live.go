@@ -2,7 +2,6 @@ package usage
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -74,6 +73,19 @@ type LiveModel struct {
 	// 在请求体里带 tools，写 false 就等于把模型的工具能力关掉。
 	Tools  bool `json:"tools"`
 	Images bool `json:"images"`
+	// SupportsReasoning / OnlyReasoning / Reasoning 是官方 /v3/config 里的
+	// 思考能力配置（supportsReasoning / onlyReasoning / reasoning 对象）。
+	//
+	// 注入客户端条目时必须原样带上：客户端 configureThinkingSettings()
+	// 见到 supportsReasoning=false 会直接删掉 modelSettings.reasoning，
+	// 请求体里既没有 reasoning_effort 也没有 reasoning_summary；推理模型
+	// 于是跑在非思考模式，只会一轮轮机械调工具、做完也不停。2026-12-18
+	// 实测：注入条目 63 轮 Bash 循环且 reasoning_tokens 全为 0，原生模型
+	// 同任务 69 轮均有思考 token 并正常收敛；补上 reasoning_effort/
+	// reasoning_summary 后本机网关返回 reasoning_content 与 reasoning_tokens。
+	SupportsReasoning bool            `json:"supportsReasoning"`
+	OnlyReasoning     bool            `json:"onlyReasoning,omitempty"`
+	Reasoning         json.RawMessage `json:"reasoning,omitempty"`
 	// FreeNow 表示该模型当前被"限时免费"活动覆盖（折扣因子为 0 且在有效期内）。
 	FreeNow bool `json:"freeNow"`
 	// FreeLabel 是活动徽章原文（"Free now" / "限时免费"），界面照抄不翻译。
@@ -123,6 +135,7 @@ type LivePackage struct {
 // LiveAccount 是一侧的实时账号数据。OK 为 false 时 Err 说明原因
 // （最常见：该侧没登录，或客户端装的位置没探测到）。
 type LiveAccount struct {
+	Stale    bool          `json:"stale,omitempty"`
 	OK       bool          `json:"ok"`
 	Err      string        `json:"err,omitempty"`
 	Models   []LiveModel   `json:"models"`
@@ -144,7 +157,16 @@ type LiveAccount struct {
 	HasRefreshToken bool `json:"hasRefreshToken,omitempty"`
 	// ExpiresAt 是当前 AccessToken 的到期毫秒时间戳。
 	ExpiresAt int64 `json:"expiresAt,omitempty"`
+	// ModelCapsVersion 标记这份快照里的模型清单是否包含思考能力字段
+	// （supportsReasoning / onlyReasoning / reasoning）。旧版本落盘的
+	// live_accounts.json 没有这些字段，读到时必须同步重拉一次，否则
+	// 注入时会把 supportsReasoning 写成 false（见 LiveModel 注释）。
+	ModelCapsVersion int `json:"modelCapsVersion,omitempty"`
 }
+
+// liveModelCapsVersion 是当前模型能力字段的版本号，改动 LiveModel 的
+// 思考能力解析时跟着加一，旧磁盘快照就会在 LiveAccounts 里触发同步刷新。
+const liveModelCapsVersion = 1
 
 // liveEndpoint 与两侧产品配置的 endpoint 字段一致（产品身份字段，不改）。
 var liveEndpoint = map[variant.ID]string{
@@ -296,7 +318,15 @@ func LiveAccounts(probe *variant.Probe) map[string]*LiveAccount {
 		acc, hasData := liveCache.data[id]
 		at, hasAt := liveCache.at[id]
 		if hasData && acc != nil {
-			out[string(id)] = acc
+			snapshot := *acc
+			snapshot.Stale = !hasAt || time.Since(at) >= liveCacheTTL || acc.ModelCapsVersion < liveModelCapsVersion
+			out[string(id)] = &snapshot
+			if acc.ModelCapsVersion < liveModelCapsVersion {
+				// 旧磁盘快照没有思考能力字段，不能直接拿去注入：
+				// 同步重拉一次，让 supportsReasoning/reasoning 落地。
+				needSyncFetch = append(needSyncFetch, id)
+				continue
+			}
 			if !hasAt || time.Since(at) >= liveCacheTTL {
 				needAsyncFetch = append(needAsyncFetch, id)
 			}
@@ -348,6 +378,15 @@ func LiveAccounts(probe *variant.Probe) map[string]*LiveAccount {
 	liveCache.Lock()
 	now := time.Now()
 	for r := range resChan {
+		if old, ok := liveCache.data[r.id]; ok && old != nil && old.OK && !r.acc.OK {
+			// 刷新失败：保留旧快照，别把已有数据抹成错误态。
+			if _, exists := out[string(r.id)]; !exists {
+				snapshot := *old
+				snapshot.Stale = true
+				out[string(r.id)] = &snapshot
+			}
+			continue
+		}
 		liveCache.data[r.id] = r.acc
 		liveCache.at[r.id] = now
 		out[string(r.id)] = r.acc
@@ -394,6 +433,10 @@ func InvalidateLiveCache(id variant.ID) {
 // ValidateAndProbeToken 使用真实 UA 与设备指纹向官方 /v3/config 发起一次探测，
 // 校验 Token 的合法性，并解析出可用模型与账号信息。
 func ValidateAndProbeToken(id variant.ID, token, uid string) (*credential.Credential, error) {
+	return validateAndProbeToken(id, token, uid, liveJSON)
+}
+
+func validateAndProbeToken(id variant.ID, token, requestedUID string, fetch func(string, string, string, string, string, io.Reader, map[string]string) ([]byte, error)) (*credential.Credential, error) {
 	token = strings.TrimSpace(token)
 	token = strings.TrimPrefix(token, "Bearer ")
 	token = strings.TrimSpace(token)
@@ -406,21 +449,13 @@ func ValidateAndProbeToken(id variant.ID, token, uid string) (*credential.Creden
 		return nil, fmt.Errorf("不支持的后端档位: %s", id)
 	}
 
-	if uid == "" {
-		uid = extractUIDFromJWT(token)
-	}
-
-	hdr := liveCommonHeaders(id)
-	// 发起最小探测请求：GET /v3/config
-	data, err := liveJSON(endpoint, "/v3/config", http.MethodGet, token, uid, nil, hdr)
+	// A user-entered UID is only a comparison, never sent as identity evidence.
+	data, err := fetch(endpoint, "/v3/config", http.MethodGet, token, "", nil, liveCommonHeaders(id))
 	if err != nil {
 		return nil, fmt.Errorf("Token 验证失败: %w", err)
 	}
 
 	var cfg struct {
-		Models []struct {
-			ModelId string `json:"modelId"`
-		} `json:"models"`
 		Account struct {
 			UID      string `json:"uid"`
 			Nickname string `json:"nickname"`
@@ -430,16 +465,21 @@ func ValidateAndProbeToken(id variant.ID, token, uid string) (*credential.Creden
 			Nickname string `json:"nickname"`
 		} `json:"user"`
 	}
-	_ = json.Unmarshal(data, &cfg)
-
-	finalUID := uid
-	if cfg.Account.UID != "" {
-		finalUID = cfg.Account.UID
-	} else if cfg.User.UID != "" {
-		finalUID = cfg.User.UID
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("官方账号资料无法解析")
+	}
+	finalUID, userUID := strings.TrimSpace(cfg.Account.UID), strings.TrimSpace(cfg.User.UID)
+	if finalUID != "" && userUID != "" && finalUID != userUID {
+		return nil, fmt.Errorf("官方账号资料的 UID 不一致")
 	}
 	if finalUID == "" {
-		finalUID = "imported-user"
+		finalUID = userUID
+	}
+	if finalUID == "" {
+		return nil, fmt.Errorf("官方接口未独立确认该令牌的 UID，未导入；请使用官方登录流程")
+	}
+	if entered := strings.TrimSpace(requestedUID); entered != "" && entered != finalUID {
+		return nil, fmt.Errorf("填写的 UID 与官方账号不一致，未导入")
 	}
 
 	nickname := cfg.Account.Nickname
@@ -465,43 +505,38 @@ func ValidateAndProbeToken(id variant.ID, token, uid string) (*credential.Creden
 	}, nil
 }
 
-// extractUIDFromJWT 尝试从 JWT payload 中提取 uid 或 sub。
-func extractUIDFromJWT(token string) string {
-	parts := strings.Split(token, ".")
-	if len(parts) < 2 {
-		return ""
+// FetchAccountLive 用指定账号凭据拉取实时模型清单与积分包。
+// 与 fetchLiveAccount 的区别：不读客户端当前登录态，用于多账号场景下
+// 查看"其他账号"各自可用的模型（供勾选注入主账号桌面端）。
+func FetchAccountLive(id variant.ID, cred credential.Credential) (*LiveAccount, error) {
+	if id != variant.CN && id != variant.Intl {
+		return nil, fmt.Errorf("不支持的档位: %s", id)
 	}
-	seg := parts[1]
-	// base64 RawURLEncoding padding
-	if l := len(seg) % 4; l > 0 {
-		seg += strings.Repeat("=", 4-l)
+	if strings.TrimSpace(cred.Token) == "" {
+		return nil, fmt.Errorf("账号凭据里没有可用的令牌")
 	}
-	raw, err := base64.URLEncoding.DecodeString(seg)
+	acc := &LiveAccount{
+		UID:             cred.UID,
+		Nickname:        cred.Nickname,
+		CredKind:        credKindOf(cred),
+		UnsealedBy:      cred.UnsealedBy,
+		HasRefreshToken: strings.TrimSpace(cred.RefreshToken) != "",
+		ExpiresAt:       cred.ExpiresAtMs,
+	}
+	endpoint := liveEndpoint[id]
+	models, promos, err := fetchLiveModels(endpoint, cred, id)
 	if err != nil {
-		raw, err = base64.StdEncoding.DecodeString(seg)
-		if err != nil {
-			return ""
-		}
+		return acc, fmt.Errorf("拉取模型清单失败: %w", err)
 	}
-	var payload struct {
-		UID    string `json:"uid"`
-		Sub    string `json:"sub"`
-		UserId string `json:"userId"`
-		UserID string `json:"user_id"`
+	acc.Models = models
+	acc.Promos = promos
+	acc.ModelCapsVersion = liveModelCapsVersion
+	acc.OK = true
+	// 积分余量拿不到不致命：模型清单已经拿到。
+	if pkgs, err := fetchLivePackages(endpoint, cred); err == nil {
+		acc.Packages = pkgs
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return ""
-	}
-	if payload.UID != "" {
-		return payload.UID
-	}
-	if payload.Sub != "" {
-		return payload.Sub
-	}
-	if payload.UserId != "" {
-		return payload.UserId
-	}
-	return payload.UserID
+	return acc, nil
 }
 
 // fetchLiveAccount 实际拉取一侧的数据。网络错误一律降级成 Err，
@@ -534,6 +569,7 @@ func fetchLiveAccount(probe *variant.Probe, id variant.ID) *LiveAccount {
 	}
 	acc.Models = models
 	acc.Promos = promos
+	acc.ModelCapsVersion = liveModelCapsVersion
 	acc.OK = true
 
 	// 积分余量拿不到不致命：模型与活动已经足够展示。
@@ -602,9 +638,10 @@ func liveCommonHeaders(id variant.ID) map[string]string {
 
 // fetchLiveModels 拉实时模型清单与活动。
 //
-// 首选 GET /v3/config——渲染层模型选择器用的就是这份：26 个模型
-// （含 DeepSeek 系）、中文描述、上下文窗口、限时免费活动全在里面。
-// 失败时回退到 /v2/enterprises/personal/models（少 DeepSeek 层）。
+// 首选 GET /v3/config——桌面端产品配置用的就是这份（必须配合新版桌面端 UA，
+// 否则服务端会下发已废弃的旧模型目录）：模型、中文描述、上下文窗口、限时免费
+// 活动与档位信息全在里面，再由 filterSelectableAgentModels 收敛到 cli agent 的
+// 模型选择器清单。失败时回退到 /v2/enterprises/personal/models。
 func fetchLiveModels(endpoint string, cred credential.Credential, id variant.ID) ([]LiveModel, []LivePromo, error) {
 	hdr := liveCommonHeaders(id)
 	raw, err := liveJSON(endpoint, "/v3/config", "GET", cred.Token, cred.UID, nil, hdr)
@@ -620,6 +657,10 @@ func fetchLiveModels(endpoint string, cred credential.Credential, id variant.ID)
 		// ModelTiers 是官方的档位分层（目前只有一档 gpt-pro-only）。
 		// 不解析它的话，Pro Only 模型会和普通付费模型长得一模一样。
 		ModelTiers []liveTierRaw `json:"modelTiers"`
+		// Agents 是官方各 agent 可用的模型清单。国内版 /v3/config 的 models
+		// 是全量后端模型目录（含补全/提交信息/旧版 agent 的内部模型），
+		// 主对话界面模型选择器只看主对话 agent 引用的模型，见 filterPrimaryAgentModels。
+		Agents []liveAgentRaw `json:"agents"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, nil, err
@@ -634,10 +675,15 @@ func fetchLiveModels(endpoint string, cred credential.Credential, id variant.ID)
 			return
 		}
 		lm := LiveModel{
-			ID:            m.ID,
-			Name:          m.Name,
-			RateRaw:       m.Credits,
-			ContextWindow: m.ContextWindow,
+			ID:                m.ID,
+			Name:              m.Name,
+			RateRaw:           m.Credits,
+			ContextWindow:     m.ContextWindow,
+			OnlyReasoning:     m.OnlyReasoning,
+			SupportsReasoning: m.SupportsReasoning != nil && *m.SupportsReasoning,
+		}
+		if len(m.Reasoning) > 0 {
+			lm.Reasoning = append(json.RawMessage(nil), m.Reasoning...)
 		}
 		if mm := creditsRateRe.FindStringSubmatch(m.Credits); mm != nil {
 			lm.Rate = parseRateNumber(mm[1])
@@ -667,6 +713,13 @@ func fetchLiveModels(endpoint string, cred credential.Credential, id variant.ID)
 			}
 			lm.Tools = lm.Tools || m.SupportsToolCall
 			lm.Images = lm.Images || m.SupportsImages
+			if m.SupportsReasoning != nil && *m.SupportsReasoning {
+				lm.SupportsReasoning = true
+			}
+			lm.OnlyReasoning = lm.OnlyReasoning || m.OnlyReasoning
+			if len(lm.Reasoning) == 0 && len(m.Reasoning) > 0 {
+				lm.Reasoning = append(json.RawMessage(nil), m.Reasoning...)
+			}
 			if lm.ContextWindow == nil && m.ContextWindow != nil {
 				lm.ContextWindow = m.ContextWindow
 			}
@@ -681,10 +734,68 @@ func fetchLiveModels(endpoint string, cred credential.Credential, id variant.ID)
 	for _, id := range order {
 		out = append(out, byID[id])
 	}
+	out = filterSelectableAgentModels(out, id, doc.Agents)
 	applyFreeNow(out, doc.Promotions)
 	applyTiers(out, doc.ModelTiers)
 	sortLiveModels(out)
 	return out, promosOf(doc.Promotions), nil
+}
+
+// liveAgentRaw 是 /v3/config 中 agents[] 的原文结构（只取判定需要的字段）。
+type liveAgentRaw struct {
+	Name   string   `json:"name"`
+	Models []string `json:"models"`
+}
+
+// filterSelectableAgentModels 按客户端模型选择器的数据来源收敛模型清单。
+//
+// 新版 WorkBuddy 配置（配套新版 UA 获取）用 agents 中 name=cli 的模型数组作为
+// 模型选择器的可选清单：/v3/config 的 models 仍含 hy4ctrl、hy4dev*、codewise-*
+// 等内部/实验模型（实测 62 个），直接展示会把它们混进"账号可选模型"里。
+// 旧版配置没有 cli agent，则国内侧退回主对话（craft / ask / plan）引用集合。
+// agents 缺失或结构变化时退回不过滤，避免整份清单被清空。
+func filterSelectableAgentModels(models []LiveModel, id variant.ID, agents []liveAgentRaw) []LiveModel {
+	if len(agents) == 0 {
+		return models
+	}
+	allow := map[string]bool{}
+	pick := func(names ...string) {
+		for _, ag := range agents {
+			name := strings.ToLower(strings.TrimSpace(ag.Name))
+			hit := false
+			for _, want := range names {
+				if name == want {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+			for _, mid := range ag.Models {
+				if clean := strings.TrimSpace(mid); clean != "" {
+					allow[clean] = true
+				}
+			}
+		}
+	}
+	pick("cli")
+	if len(allow) == 0 && id == variant.CN {
+		pick("craft", "ask", "plan")
+	}
+	if len(allow) == 0 {
+		return models
+	}
+	out := make([]LiveModel, 0, len(allow))
+	for _, m := range models {
+		if allow[m.ID] {
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		return models
+	}
+	return out
 }
 
 // liveTierRaw 对应 modelTiers 里一档的原文结构。
@@ -698,12 +809,16 @@ func fetchLiveModels(endpoint string, cred credential.Credential, id variant.ID)
 // 这些模型在 models 数组里的倍率是正常的（x1.33 之类），长得和普通付费
 // 模型一样；只有这里标了档位。所以"能不能用"必须查这张表，不能看倍率。
 type liveTierRaw struct {
-	ID               string   `json:"id"`
-	Enabled          bool     `json:"enabled"`
-	Tier             string   `json:"tier"`
-	RequiredUserType string   `json:"requiredUserType"`
-	ModelIDs         []string `json:"modelIds"`
-	Badge            struct {
+	ID               string `json:"id"`
+	Enabled          bool   `json:"enabled"`
+	Tier             string `json:"tier"`
+	RequiredUserType string `json:"requiredUserType"`
+	// AccessMode 是档位的限制方式。实测只有 "paywall"（Pro Only / 仅面向 Pro 用户，
+	// 不可调用）是真锁定；国内版"订阅优先"档（accessMode 缺省）只是资源紧张时
+	// 订阅会员优先调度，模型仍可正常调用，不能标成 Locked。
+	AccessMode string   `json:"accessMode"`
+	ModelIDs   []string `json:"modelIds"`
+	Badge      struct {
 		Label string `json:"label"`
 	} `json:"badge"`
 	Hover struct {
@@ -723,6 +838,10 @@ func applyTiers(models []LiveModel, tiers []liveTierRaw) {
 	locked := map[string]liveTierRaw{}
 	for _, t := range tiers {
 		if !t.Enabled {
+			continue
+		}
+		// 只有 paywall 档位才真正不可调用；"订阅优先"等提示性档位不算锁定。
+		if strings.ToLower(strings.TrimSpace(t.AccessMode)) != "paywall" {
 			continue
 		}
 		for _, id := range t.ModelIDs {
@@ -764,9 +883,14 @@ type liveModelRaw struct {
 	// 能力开关。官方配置里确实带这两个键（实测 2026-09-27：
 	// deepseek-v4.1-flash 与两个限时免费混元模型都是 true），
 	// 是"这个后端模型支不支持工具/图片"的权威来源，别靠猜。
-	SupportsToolCall bool               `json:"supportsToolCall"`
-	SupportsImages   bool               `json:"supportsImages"`
-	ContextWindow    *LiveContextWindow `json:"contextWindow,omitempty"`
+	SupportsToolCall bool `json:"supportsToolCall"`
+	SupportsImages   bool `json:"supportsImages"`
+	// SupportsReasoning 用指针区分"官方没写"与"官方明确写 false"：
+	// 配置分层里后层没写这个键不能把前层授予的思考能力抹掉（取或语义）。
+	SupportsReasoning *bool              `json:"supportsReasoning"`
+	OnlyReasoning     bool               `json:"onlyReasoning"`
+	Reasoning         json.RawMessage    `json:"reasoning"`
+	ContextWindow     *LiveContextWindow `json:"contextWindow,omitempty"`
 }
 
 // livePromoRaw 对应 modelPromotions 的原文结构（只取界面要用的字段）。
@@ -775,8 +899,13 @@ type livePromoRaw struct {
 		Label string `json:"label"`
 		Color string `json:"color"`
 	} `json:"badge"`
-	Discount struct {
-		Factor float64 `json:"factor"`
+	// Discount 必须是指针：国内新版配置里有一类「只显示标签」的活动
+	// （如夜间折扣的白天提示、限时折扣的标签），discount 直接是 null。
+	// 若用值类型 + float64，factor 缺省会被解成 0，applyFreeNow 就会把
+	// 收费模型误判成免费（glm-5.2 / deepseek-v4.1-flash / deepseek-v4-pro /
+	// space-bunny 都中招）。只有 discount 非空且明确写出 factor=0 才算免费。
+	Discount *struct {
+		Factor *float64 `json:"factor"`
 	} `json:"discount"`
 	Enabled bool `json:"enabled"`
 	Hover   struct {
@@ -813,6 +942,12 @@ func promosOf(raw []livePromoRaw) []LivePromo {
 	return out
 }
 
+// isFreeNow 判定活动是否是真正的限时免费：enabled、discount 非空且
+// 明确给出 factor=0。discount 为 null（纯标签活动）或没写 factor 都不算。
+func (p livePromoRaw) isFreeNow() bool {
+	return p.Enabled && p.Discount != nil && p.Discount.Factor != nil && *p.Discount.Factor == 0
+}
+
 // applyFreeNow 给被"折扣因子为 0 且已启用"的活动覆盖的模型打上 FreeNow。
 //
 // 只认 enabled 与 factor==0——**不看 validFrom / validUntil**。
@@ -830,7 +965,7 @@ func promosOf(raw []livePromoRaw) []LivePromo {
 // 时间字段仍原样留在 Promos 里给界面展示「至 X 日」，但那只是提醒。
 func applyFreeNow(models []LiveModel, promos []livePromoRaw) {
 	for _, p := range promos {
-		if !p.Enabled || p.Discount.Factor != 0 {
+		if !p.isFreeNow() {
 			continue
 		}
 		for i := range models {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/credential"
@@ -17,6 +16,10 @@ import (
 
 // chatPipeline 封装一次聊天转发请求的生命周期与重试管道。
 // 将鉴权刷新、14003 算力防抖、429 故障转移和自适应瘦身等各分支解耦为独立的策略方法。
+//
+// 计费安全原则：传输层异常（EOF / connection reset / 响应头超时）绝不自动重发，
+// 因为「客户端未收到字节」不能证明上游未接收/未计费；仅当收到上游明确未扣费的
+// HTTP 状态码（401 鉴权拒绝、429 频控/14003 算力繁忙、402 额度不足、413 包体过大）时才触发对应策略。
 type chatPipeline struct {
 	s       *Server
 	w       http.ResponseWriter
@@ -33,12 +36,40 @@ type chatPipeline struct {
 	modelBusyDelays  []string
 }
 
+func (p *chatPipeline) targetSide() variant.ID {
+	if p.route.AccountRoute {
+		if p.route.AccountSide == variant.CN {
+			return variant.CN
+		}
+		return variant.Intl
+	}
+	if p.route.TargetVariant == variant.CN {
+		return variant.CN
+	}
+	return variant.Intl
+}
+
 func newChatPipeline(s *Server, w http.ResponseWriter, req *http.Request, rawBody []byte, route upstreamRoute, up upstreamRequest, started time.Time) *chatPipeline {
 	accID := req.Header.Get("X-User-Id")
 	accName := route.Label
-	if route.Provider == nil {
-		accName = "国际账号"
-		if accs, err := credential.ListAccounts(s.probe(), variant.Intl); err == nil {
+	if route.AccountRoute {
+		accName = route.Label
+		if acc, err := credential.FindAccount(s.probe(), route.AccountSide, route.AccountID); err == nil && acc != nil {
+			if acc.Nickname != "" {
+				accName = acc.Nickname
+			} else if acc.UID != "" {
+				accName = acc.UID
+			}
+		}
+	} else if route.Provider == nil {
+		side := route.TargetVariant
+		if side != variant.CN {
+			side = variant.Intl
+			accName = "国际账号"
+		} else {
+			accName = "国内账号"
+		}
+		if accs, err := credential.ListAccounts(s.probe(), side); err == nil {
 			for _, a := range accs {
 				if a.UID == accID || (accID == "" && a.Active) {
 					if a.Nickname != "" {
@@ -168,156 +199,55 @@ func (p *chatPipeline) retryWithBody(customBody []byte, token, uid string) (*htt
 	if uid != "" {
 		reqRetry.Header.Set("X-User-Id", uid)
 	}
-	return probeHTTPClient().Do(reqRetry)
+	return sendBillablePost(reqRetry)
 }
 
 func (p *chatPipeline) retryOnce(token, uid string) (*http.Response, error) {
 	return p.retryWithBody(p.rawBody, token, uid)
 }
 
-// tryAuthRefresh 尝试在 401 Unauthorized 时使用 RefreshToken 无感刷新并重试。
-func (p *chatPipeline) tryAuthRefresh(resp *http.Response) bool {
+// retryAfterAuthFailure returns the actual final attempt, including a non-2xx
+// response or a transport error. A false attempted flag leaves the original 401.
+func (p *chatPipeline) retryAfterAuthFailure(resp *http.Response) (retried *http.Response, err error, attempted bool) {
 	if resp.StatusCode != http.StatusUnauthorized || p.route.Provider != nil {
-		return false
+		return nil, nil, false
 	}
-	newAcc, errRefresh := credential.RefreshAccount(p.req.Context(), probeHTTPClient(), p.s.probe(), variant.Intl, "active")
-	if errRefresh != nil || newAcc == nil || newAcc.Token == "" {
-		return false
+	side := p.targetSide()
+	id := p.route.AccountID
+	uid := p.req.Header.Get("X-User-Id")
+	if uid == "" {
+		return nil, nil, false
 	}
-
-	p.s.note(ProxyLogEntry{
-		Level: "warn",
-		Model: p.route.Model,
-		Text:  fmt.Sprintf("上游 401 令牌过期，已自动通过 RefreshToken 无感保鲜并重试请求 (UID: %s)", newAcc.UID),
-	})
-	usage.InvalidateLiveCache(variant.Intl)
-	respRetry, errRetry := p.retryOnce(newAcc.Token, newAcc.UID)
-	if errRetry == nil && respRetry.StatusCode == http.StatusOK {
-		p.deliverSuccess(respRetry.Body, false, "重试转发完成")
-		return true
+	if p.route.AccountRoute {
+		if id == "" || side != p.route.AccountSide || side != p.route.TargetVariant {
+			return nil, nil, false
+		}
+	} else {
+		current, findErr := credential.FindActiveAccount(nil, side)
+		if findErr != nil || current == nil || current.UID != uid {
+			return nil, nil, false
+		}
+		id = current.ID
 	}
-	if errRetry == nil {
-		_ = respRetry.Body.Close()
+	refresh := p.s.chatRefreshAccountFn
+	if refresh == nil {
+		refresh = credential.RefreshAccount
 	}
-	return false
+	newAcc, refreshErr := refresh(p.req.Context(), probeHTTPClient(), p.s.probe(), side, id)
+	if refreshErr != nil || newAcc == nil || newAcc.Token == "" || newAcc.ID != id || (newAcc.Side != "" && newAcc.Side != string(side)) || newAcc.UID != uid {
+		p.s.note(ProxyLogEntry{Level: "warn", Model: p.route.Model, Text: "未能确认同一账号的刷新结果；不重发请求"})
+		return nil, nil, false
+	}
+	usage.InvalidateLiveCache(side)
+	p.s.note(ProxyLogEntry{Level: "info", Model: p.route.Model, Text: "同一账号令牌刷新成功；只重试一次"})
+	retried, err = p.retryOnce(newAcc.Token, newAcc.UID)
+	return retried, err, true
 }
 
-// tryModelBusyRetry 在上游返回 14003 Model Busy 时执行渐进式短退避重试。
-func (p *chatPipeline) tryModelBusyRetry(initialResp *http.Response, initialBody []byte) (handled bool, lastResp *http.Response, lastBody []byte, lastMsg string, isModelBusy bool) {
-	lastResp = initialResp
-	lastBody = initialBody
-	lastMsg = upstreamMessage(lastBody)
-	isModelBusy = strings.Contains(string(lastBody), "14003") || strings.Contains(strings.ToLower(string(lastBody)), "model busy")
-
-	if !isModelBusy || initialResp.StatusCode != http.StatusTooManyRequests {
-		if isModelBusy {
-			lastMsg = "[官方该模型当前算力繁忙 Model Busy，非账号额度问题，建议切换其它模型重试] " + lastMsg
-		}
-		return false, lastResp, lastBody, lastMsg, isModelBusy
-	}
-
-	lastMsg = "[官方该模型当前算力繁忙 Model Busy，非账号额度问题，建议切换其它模型重试] " + lastMsg
-	scale := evaluateContextScale(int64(len(p.rawBody)))
-
-	for attempt := 0; attempt < len(modelBusyRetryDelays); attempt++ {
-		delay := calcModelBusyBackoff(attempt, lastResp)
-		p.modelBusyRetries++
-		p.modelBusyDelays = append(p.modelBusyDelays, fmt.Sprintf("%v", delay.Round(10*time.Millisecond)))
-		tipSuffix := ""
-		if scale.Tip != "" {
-			tipSuffix = " (建议: " + scale.Tip + ")"
-		}
-		p.s.note(ProxyLogEntry{
-			Level: "warn",
-			Model: p.route.Model,
-			Text:  fmt.Sprintf("上游模型当前算力繁忙 (14003 Model Busy)，代理层自动防抖等待 %v 进行第 %d 次重试%s", delay.Round(time.Millisecond), attempt+1, tipSuffix),
-		})
-
-		select {
-		case <-p.req.Context().Done():
-			return true, lastResp, lastBody, lastMsg, isModelBusy
-		case <-time.After(delay):
-		}
-
-		respRetry, errRetry := p.retryOnce("", "")
-		if errRetry != nil {
-			break
-		}
-		if respRetry.StatusCode == http.StatusOK {
-			p.deliverSuccess(respRetry.Body, false, "算力繁忙重试成功")
-			return true, respRetry, nil, "", false
-		}
-
-		bodyRetry, _ := io.ReadAll(io.LimitReader(respRetry.Body, 8<<10))
-		_ = respRetry.Body.Close()
-		lastBody = bodyRetry
-		lastMsg = upstreamMessage(lastBody)
-		isModelBusy = strings.Contains(string(lastBody), "14003") || strings.Contains(strings.ToLower(string(lastBody)), "model busy")
-		if isModelBusy {
-			lastMsg = "[官方该模型当前算力繁忙 Model Busy，非账号额度问题，建议切换其它模型重试] " + lastMsg
-		} else {
-			lastResp = respRetry
-			break
-		}
-	}
-
-	return false, lastResp, lastBody, lastMsg, isModelBusy
-}
-
-// tryFailover 在遭遇 429/402 且非算力繁忙时触发多账号故障转移（Failover）。
-func (p *chatPipeline) tryFailover(resp *http.Response, isModelBusy bool) bool {
-	if isModelBusy || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusPaymentRequired) || p.route.Provider != nil {
-		return false
-	}
-
-	accs, _ := credential.ListAccounts(p.s.probe(), variant.Intl)
-	var currentActiveID string
-	for _, a := range accs {
-		if a.Active {
-			currentActiveID = a.ID
-			break
-		}
-	}
-	if currentActiveID == "" || len(accs) <= 1 {
-		return false
-	}
-
-	currentFailedID := currentActiveID
-	for attempt := 0; attempt < len(accs)-1 && attempt < 3; attempt++ {
-		nextAcc, errFailover := credential.GetDefaultFailoverTracker().FailoverToNext(p.s.probe(), variant.Intl, currentFailedID, credential.DefaultCooldownDuration)
-		if errFailover != nil || nextAcc == nil || nextAcc.Token == "" {
-			break
-		}
-		p.s.note(ProxyLogEntry{
-			Level: "warn",
-			Model: p.route.Model,
-			Text:  fmt.Sprintf("上游触发 429 账号限流/配额用尽，自动故障转移至备用账号：%s (%s) 并重发 (第 %d 次重试)", nextAcc.Nickname, nextAcc.UID, attempt+1),
-		})
-		usage.InvalidateLiveCache(variant.Intl)
-		respRetry, errRetry := p.retryOnce(nextAcc.Token, nextAcc.UID)
-		if errRetry != nil {
-			break
-		}
-		if respRetry.StatusCode == http.StatusOK {
-			p.accName = nextAcc.Nickname
-			p.accID = nextAcc.UID
-			p.deliverSuccess(respRetry.Body, true, fmt.Sprintf("故障转移重发成功 (账号: %s)", nextAcc.Nickname))
-			return true
-		}
-		if respRetry.StatusCode == http.StatusTooManyRequests || respRetry.StatusCode == http.StatusPaymentRequired {
-			_ = respRetry.Body.Close()
-			currentFailedID = nextAcc.ID
-			continue
-		}
-		_ = respRetry.Body.Close()
-		break
-	}
-	return false
-}
-
-// tryAdaptiveSlimming 在上游算力拒载且正文超大时触发自适应兜底瘦身重发。
-func (p *chatPipeline) tryAdaptiveSlimming(resp *http.Response, isModelBusy bool) bool {
-	if (!isModelBusy && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500) || int64(len(p.rawBody)) < DefaultSlimmingThreshold {
+// tryAdaptiveSlimming 在上游明确准入拒载（413）且正文超大时触发自适应兜底瘦身重发。
+// 不在模糊的 5xx 超时上触发，防止上游已受理计费后被重复扣费。
+func (p *chatPipeline) tryAdaptiveSlimming(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || int64(len(p.rawBody)) < DefaultSlimmingThreshold {
 		return false
 	}
 
@@ -344,46 +274,56 @@ func (p *chatPipeline) tryAdaptiveSlimming(resp *http.Response, isModelBusy bool
 	return false
 }
 
-// execute 启动完整的转发与多层兜底重试流程。
+// sendBillablePost 发送可能产生计费的聊天补全 POST：
+// 传输层无响应不代表上游未接收，因此禁止重定向跟跳与连接层自动重放请求体。
+func sendBillablePost(req *http.Request) (*http.Response, error) {
+	client := *probeHTTPClient()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req.GetBody = nil
+	return client.Do(req)
+}
+
+func (p *chatPipeline) doUpstreamRequest() (*http.Response, error) {
+	return sendBillablePost(p.req)
+}
+
+// execute 启动完整的转发与准入级兜底流程。
 func (p *chatPipeline) execute() {
-	resp, err := probeHTTPClient().Do(p.req)
+	resp, err := p.doUpstreamRequest()
 	if err != nil {
-		p.s.note(ProxyLogEntry{
-			Level: "bad", Model: p.route.Model, Tools: p.up.Tools,
-			Text: fmt.Sprintf("转发失败 model=%s 经%s：%s", p.route.Model, p.route.Label, compactError(err.Error())),
-		})
-		p.recordAudit(http.StatusBadGateway, chatMetrics{}, false, err.Error())
-		writeOpenAIError(p.w, http.StatusBadGateway, "上游请求失败："+err.Error())
+		p.deliverTransportError(err)
 		return
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
 		p.deliverSuccess(resp.Body, false, "转发完成")
 		return
 	}
 
-	// 1. 401 令牌过期：尝试使用 RefreshToken 无感刷新并重发
-	if p.tryAuthRefresh(resp) {
-		return
+	// Keep the original body owned by execute; the second attempt is terminal.
+	next, retryErr, attempted := p.retryAfterAuthFailure(resp)
+	if attempted {
+		if retryErr != nil {
+			p.deliverTransportError(retryErr)
+			return
+		}
+		defer func() { _ = next.Body.Close() }()
+		resp = next
+		if resp.StatusCode == http.StatusOK {
+			p.deliverSuccess(resp.Body, false, "账号刷新重试完成")
+			return
+		}
 	}
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-
-	// 2. 14003 算力繁忙：秒级短退避重试（带真随机微抖动与自适应 Retry-After）
-	handled, resp, body, msg, isModelBusy := p.tryModelBusyRetry(resp, body)
-	if handled {
+	msg := upstreamMessage(body)
+	if !attempted && p.tryAdaptiveSlimming(resp) {
 		return
 	}
 
-	// 3. 429/402 账号限额：多账号故障转移（Failover）轮换
-	if p.tryFailover(resp, isModelBusy) {
-		return
-	}
-
-	// 4. 网关大上下文自适应智能兜底瘦身 (Adaptive Context Slimming)
-	if p.tryAdaptiveSlimming(resp, isModelBusy) {
-		return
+	if resp.StatusCode == http.StatusUnauthorized && p.route.AccountRoute && !attempted {
+		msg = fmt.Sprintf("账号 %s 登录已失效（RefreshToken 无效或已被撤销），请到 wbmux「概览与额度」重新添加/登录该账号", p.route.Label)
 	}
 
 	p.s.observe(p.route.Model, resp.StatusCode, msg)
@@ -402,4 +342,10 @@ func (p *chatPipeline) execute() {
 	})
 	p.recordAudit(resp.StatusCode, chatMetrics{}, false, msg)
 	writeOpenAIError(p.w, resp.StatusCode, fmt.Sprintf("上游 HTTP %d: %s", resp.StatusCode, msg))
+}
+
+func (p *chatPipeline) deliverTransportError(err error) {
+	p.s.note(ProxyLogEntry{Level: "bad", Model: p.route.Model, Tools: p.up.Tools, Text: fmt.Sprintf("转发失败 model=%s 经%s：%s", p.route.Model, p.route.Label, redactSecretText(compactError(err.Error())))})
+	p.recordAudit(http.StatusBadGateway, chatMetrics{}, false, err.Error())
+	writeOpenAIError(p.w, http.StatusBadGateway, "上游请求失败："+redactSecretText(err.Error()))
 }

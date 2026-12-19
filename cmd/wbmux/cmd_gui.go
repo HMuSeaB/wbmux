@@ -272,16 +272,6 @@ func cmdGUI(args []string) error {
 		})
 	}()
 
-	// 每天自动跑一次国际端"模拟活跃"（与面板按钮同一条路径）。
-	go func() {
-		ictx, cancel := context.WithCancel(context.Background())
-		go func() {
-			<-srv.Done()
-			cancel()
-		}()
-		runIntlSimDaily(ictx, srv)
-	}()
-
 	// 把这一轮的出口选择写进日志：以后再遇到"某个功能连不上"，
 	// 第一眼看它是走代理还是直连、有没有跳过不可用的代理。
 	guiLog("网络出口：%s", netroute.Describe())
@@ -296,18 +286,18 @@ func cmdGUI(args []string) error {
 		}
 	}
 
-	// 自动同步国际免费模型到国内客户端的自定义清单。
+	// 自动同步已手动勾选的模型到国内客户端的自定义清单。
 	// 地址与令牌现在跨启动稳定了，但模型清单本身会变（活动、模型上下线），
 	// 每次启动对齐一遍最省心。失败只记日志（国内客户端没装/清单损坏
 	// 都不该挡住界面）。
 	go func() {
 		n, err := srv.SyncCustomModels()
 		if err != nil {
-			guiLog("自动同步国际模型失败: %v", err)
+			guiLog("自动同步模型清单失败: %v", err)
 			return
 		}
 		if n > 0 {
-			guiLog("已同步 %d 个国际免费模型到国内客户端自定义清单（地址与令牌沿用上次，客户端不必重启）", n)
+			guiLog("已同步 %d 个已勾选模型到国内客户端自定义清单（地址与令牌沿用上次，客户端不必重启）", n)
 		}
 	}()
 

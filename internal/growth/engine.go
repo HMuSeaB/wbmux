@@ -660,9 +660,12 @@ func (c *Client) SweepAll(cred credential.Credential) (*SweepResult, error) {
 		sweepMu.Unlock()
 	}()
 
-	// 1. 扫描常规任务 + 小程序任务
-	tasksNormal, _ := c.ListTasks(cred, false)
-	tasksMP, _ := c.ListTasks(cred, true)
+	// 1. 扫描常规任务 + 小程序任务（若双口径均失败则如实报错，避免将网络/鉴权故障误判为扫荡完成）
+	tasksNormal, errNormal := c.ListTasks(cred, false)
+	tasksMP, errMP := c.ListTasks(cred, true)
+	if errNormal != nil && errMP != nil {
+		return nil, fmt.Errorf("拉取成长任务失败: %w", errNormal)
+	}
 
 	taskMap := make(map[string]GrowthTask)
 	for _, t := range tasksNormal {
@@ -789,8 +792,11 @@ func (c *Client) ClaimAllPending(cred credential.Credential) (*SweepResult, erro
 		return nil, fmt.Errorf("credential token is empty")
 	}
 
-	tasksNormal, _ := c.ListTasks(cred, false)
-	tasksMP, _ := c.ListTasks(cred, true)
+	tasksNormal, errNormal := c.ListTasks(cred, false)
+	tasksMP, errMP := c.ListTasks(cred, true)
+	if errNormal != nil && errMP != nil {
+		return nil, fmt.Errorf("拉取成长任务失败: %w", errNormal)
+	}
 
 	taskMap := make(map[string]GrowthTask)
 	for _, t := range tasksNormal {

@@ -128,6 +128,10 @@ type Server struct {
 	proxyLog []ProxyLogEntry
 	proxyMu  sync.Mutex
 
+	// accountLiveMu 保护 accountLiveCache：其他账号的实时模型清单缓存。
+	accountLiveMu    sync.Mutex
+	accountLiveCache map[string]accountLiveEntry
+
 	// rate 是代理观察到"每个模型此刻能不能用"（见 quotalive.go）。
 	//
 	// 它存在的理由是：客户端会话文件里的限流记录只增不减，答不了
@@ -162,6 +166,11 @@ type Server struct {
 	domesticCredFn     func(*variant.Probe) (credential.Credential, error)
 	domesticEndpointFn func() string
 	liveAccountsFn     func(*variant.Probe) map[string]*usage.LiveAccount
+	// accountLiveFn 覆盖“按账号拉取实时模型清单”（其他账号模型路由用）。
+	accountLiveFn func(variant.ID, credential.Account, bool) (*usage.LiveAccount, error)
+	// freeProbeFn 覆盖“用指定账号凭据测试单个免费模型连通性”。
+	freeProbeFn          func(string, variant.ID, credential.Credential, string) usage.FreeModelProbeResult
+	chatRefreshAccountFn func(context.Context, *http.Client, *variant.Probe, variant.ID, string) (*credential.Account, error)
 	// logPathFn 覆盖"日志文件在哪"。quotalive.go 启动时会从日志尾部恢复
 	// 限流状态（进程重启后内存里那份就没了，而模型可能还被限着）。
 	logPathFn func() string
@@ -272,13 +281,46 @@ func New(opts Options) (*Server, error) {
 		CredGetter: func() (credential.Credential, error) {
 			return srv.domesticCred(srv.probe())
 		},
+		AccountsGetter: func() []growth.GuardianAccount {
+			p := srv.probe()
+			list, err := credential.ListAccounts(p, variant.CN)
+			if err != nil {
+				return nil
+			}
+			out := make([]growth.GuardianAccount, 0, len(list))
+			for _, acc := range list {
+				if strings.TrimSpace(acc.Token) == "" {
+					continue
+				}
+				// 临期时顺带无感刷新；失败则沿用原凭据。
+				if fresh, _, ferr := credential.EnsureFreshAccount(context.Background(), probeHTTPClient(), p, variant.CN, acc.ID, 5*time.Minute); ferr == nil && strings.TrimSpace(fresh.Token) != "" {
+					acc = fresh
+				}
+				out = append(out, growth.GuardianAccount{
+					ID:   acc.ID,
+					Name: nonEmpty(acc.Nickname, acc.UID, acc.ID),
+					Cred: credential.CredentialOfAccount(acc),
+				})
+			}
+			// 账号库为空或未迁移时退回旧通道（当前活跃账号）。
+			if len(out) == 0 {
+				if c, cerr := srv.domesticCred(p); cerr == nil && strings.TrimSpace(c.Token) != "" {
+					out = append(out, growth.GuardianAccount{
+						ID:   "default",
+						Name: nonEmpty(c.Nickname, "当前账号"),
+						Cred: c,
+					})
+				}
+			}
+			return out
+		},
 		OnNote: func(level, text string) {
 			srv.note(ProxyLogEntry{
 				Level: level,
 				Text:  text,
 			})
 		},
-		AutoDailySweep: true,
+		AutoDailySweep: false,
 	})
 	return srv, nil
 }
@@ -389,6 +431,9 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/checkin/claim", s.guard(s.handleCheckinClaim))
 	mux.HandleFunc("/api/checkin/auto", s.guard(s.handleCheckinAuto))
 	mux.HandleFunc("/api/checkin/auto-toggle", s.guard(s.handleAutoCheckinToggle))
+	mux.HandleFunc("/api/checkin/accounts", s.guard(s.handleCheckinAccounts))
+	mux.HandleFunc("/api/checkin/accounts/claim", s.guard(s.handleCheckinAccountsClaim))
+	mux.HandleFunc("/api/checkin/accounts/auto", s.guard(s.handleCheckinAccountsAuto))
 	mux.HandleFunc("/api/client-update", s.guard(s.handleClientUpdatePolicy))
 	mux.HandleFunc("/api/chat-proxy-toggle", s.guard(s.handleChatProxyToggle))
 	mux.HandleFunc("/api/search/debug", s.guard(s.handleSearchDebug))
@@ -403,14 +448,23 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/accounts/switch", s.guard(s.handleAccountSwitch))
 	mux.HandleFunc("/api/accounts/delete", s.guard(s.handleAccountDelete))
 	mux.HandleFunc("/api/accounts/refresh", s.guard(s.handleAccountRefresh))
+	mux.HandleFunc("/api/accounts/models", s.guard(s.handleAccountModels))
+	mux.HandleFunc("/api/accounts/model-selection", s.guard(s.handleAccountModelSelection))
+	mux.HandleFunc("/api/accounts/quota", s.guard(s.handleAccountsQuota))
+	mux.HandleFunc("/api/accounts/probe-free", s.guard(s.handleAccountsProbeFree))
 	mux.HandleFunc("/api/auth/start", s.guard(s.handleAuthStart))
 	mux.HandleFunc("/api/auth/poll", s.guard(s.handleAuthPoll))
 	mux.HandleFunc("/api/auth/web-login", s.guard(s.handleAuthWebLogin))
 	mux.HandleFunc("/api/growth/streak", s.guard(s.handleGrowthStreak))
 	mux.HandleFunc("/api/growth/redeem", s.guard(s.handleGrowthRedeem))
 	mux.HandleFunc("/api/growth/intl/simulate-active", s.guard(s.handleGrowthIntlSimulateActive))
+	mux.HandleFunc("/api/growth/intl/accounts", s.guard(s.handleIntlActivityAccounts))
+	mux.HandleFunc("/api/growth/intl/accounts/simulate-active", s.guard(s.handleIntlActivitySimulate))
 	mux.HandleFunc("/api/intl/simulate-active", s.guard(s.handleGrowthIntlSimulateActive))
 	mux.HandleFunc("/api/growth/domestic/tasks", s.guard(s.handleGrowthDomesticTasks))
+	mux.HandleFunc("/api/growth/domestic/accounts", s.guard(s.handleGrowthDomesticAccounts))
+	mux.HandleFunc("/api/growth/domestic/accounts/claim-all", s.guard(s.handleGrowthDomesticAccountsClaimAll))
+	mux.HandleFunc("/api/growth/domestic/accounts/sweep", s.guard(s.handleGrowthDomesticAccountsSweep))
 	mux.HandleFunc("/api/growth/domestic/run", s.guard(s.handleGrowthDomesticRun))
 	mux.HandleFunc("/api/growth/domestic/claim", s.guard(s.handleGrowthDomesticClaim))
 	mux.HandleFunc("/api/growth/domestic/claim-all", s.guard(s.handleGrowthDomesticClaimAll))
@@ -713,7 +767,7 @@ type State struct {
 	// SelectedIntlModels 是用户选中的国际端付费/高级模型 ID 列表。
 	SelectedIntlModels []string `json:"selectedIntlModels,omitempty"`
 	// SelectedCNModels 是用户选中的国内专属模型 ID 列表（反向注入国际版客户端）。
-	SelectedCNModels []string `json:"selectedCNModels,omitempty"`
+	SelectedCNModels []string `json:"selectedCNModels"`
 	// CuratedCNModels 是国内默认精选推荐模型 ID 列表。
 	CuratedCNModels []string `json:"curatedCNModels,omitempty"`
 	// Clients 记录国内端与国际端客户端进程实时运行感知。
@@ -923,24 +977,13 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 // 自定义模型注入与同步（handleInjectCustomModels, handleIntlModelSelection, syncInto, SyncCustomModels）
 // 已解耦迁移至 client_models.go。
 
-// handleProbe 一键测试：两侧各发一条最小消息并对比账单。
-// 逐侧汇报（模型/积分/账单差值），一侧失败不影响另一侧；
-// 消息本身已获用户授权（"让他消耗一点 token 去测试"）。
+// Retain the legacy endpoint without sending either account a chargeable request.
 func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
+		writeErr(w, 405, "只接受 POST")
 		return
 	}
-	var results []*usage.ChatProbeResult
-	for _, id := range []variant.ID{variant.CN, variant.Intl} {
-		res := usage.SendChatProbe(s.probe(), id)
-		results = append(results, res)
-		if res.OK && res.Model != "" {
-			// 一键测试成功证明该模型可用，立即清除陈旧限流标记
-			s.observe(res.Model, http.StatusOK, "")
-		}
-	}
-	writeJSON(w, map[string]any{"results": results})
+	writeErr(w, 403, "已停用跨账号计费探针；不会发送测试会话。")
 }
 
 func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {
@@ -1151,15 +1194,13 @@ func (s *Server) handleCredentialImport(w http.ResponseWriter, r *http.Request) 
 		Token    string `json:"token"`
 		UID      string `json:"uid"`
 		Nickname string `json:"nickname"`
+		Activate *bool  `json:"activate"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+	if err := decodeAccountMutation(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体无法解析")
 		return
 	}
 	targetID := variant.ID(strings.TrimSpace(req.Side))
-	if targetID == "" {
-		targetID = variant.Intl
-	}
 	if targetID != variant.CN && targetID != variant.Intl {
 		writeErr(w, http.StatusBadRequest, "不支持的目标档位")
 		return
@@ -1182,14 +1223,18 @@ func (s *Server) handleCredentialImport(w http.ResponseWriter, r *http.Request) 
 		cred.Nickname = strings.TrimSpace(req.Nickname)
 	}
 
-	// 存入多账号保险库，并激活该账号
+	// 存入多账号保险库；默认激活，activate=false 时只纳管不抢占当前主账号
+	setActive := true
+	if req.Activate != nil {
+		setActive = *req.Activate
+	}
 	acc := credential.Account{
 		UID:      cred.UID,
 		Nickname: cred.Nickname,
 		Token:    cred.Token,
 		Domain:   cred.Domain,
 	}
-	savedAcc, err := credential.SaveAccount(s.probe(), targetID, acc, true)
+	savedAcc, err := credential.SaveAccount(s.probe(), targetID, acc, setActive)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存凭据失败: "+err.Error())
 		return
@@ -1197,7 +1242,12 @@ func (s *Server) handleCredentialImport(w http.ResponseWriter, r *http.Request) 
 
 	// 使缓存失效，下一次查用量时直接拉新账号
 	usage.InvalidateLiveCache(targetID)
+	s.clearAccountLiveCache(targetID, "")
 
+	note := "凭据导入成功并已纳管至多账号库！"
+	if savedAcc.Active {
+		note = "凭据导入成功并已纳管且设为当前主账号！"
+	}
 	s.note(ProxyLogEntry{
 		Level: "info",
 		Text:  fmt.Sprintf("用户手动导入凭据成功（%s），UID: %s", targetID, cred.UID),
@@ -1209,7 +1259,8 @@ func (s *Server) handleCredentialImport(w http.ResponseWriter, r *http.Request) 
 		"id":       savedAcc.ID,
 		"uid":      cred.UID,
 		"nickname": cred.Nickname,
-		"note":     "凭据导入成功并已纳管至多账号库！",
+		"active":   savedAcc.Active,
+		"note":     note,
 	})
 }
 

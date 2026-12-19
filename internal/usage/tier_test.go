@@ -12,8 +12,9 @@ func TestApplyTiers(t *testing.T) {
 		{ID: "gpt-6-sol", Rate: 1.33},
 	}
 	tiers := []liveTierRaw{{
-		ID:      "gpt-pro-only",
-		Enabled: true,
+		ID:         "gpt-pro-only",
+		Enabled:    true,
+		AccessMode: "paywall",
 		ModelIDs: []string{
 			"gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna",
 		},
@@ -54,9 +55,10 @@ func TestApplyTiers(t *testing.T) {
 func TestApplyTiersDisabled(t *testing.T) {
 	models := []LiveModel{{ID: "gpt-6-sol"}}
 	applyTiers(models, []liveTierRaw{{
-		ID:       "gpt-pro-only",
-		Enabled:  false,
-		ModelIDs: []string{"gpt-6-sol"},
+		ID:         "gpt-pro-only",
+		Enabled:    false,
+		AccessMode: "paywall",
+		ModelIDs:   []string{"gpt-6-sol"},
 	}})
 	if models[0].Locked {
 		t.Error("enabled=false 的档位不该标记锁定")
@@ -70,5 +72,32 @@ func TestApplyTiersNoTiers(t *testing.T) {
 	applyTiers(models, nil)
 	if models[0].Locked {
 		t.Error("没有档位信息时不该标记锁定")
+	}
+}
+
+// TestApplyTiersNonPaywallNotLocked 钉住 2026-12-16 国内新版配置的档位语义：
+// "订阅优先"（accessMode 缺省）只是订阅会员优先调度，模型仍可调用，不能标成 Locked；
+// 只有 accessMode=paywall 的 Pro Only 档位才是真锁定。
+func TestApplyTiersNonPaywallNotLocked(t *testing.T) {
+	models := []LiveModel{
+		{ID: "glm-5.4", Rate: 0.69},
+		{ID: "kimi-k3.1-pro", Rate: 0.97},
+	}
+	tiers := []liveTierRaw{{
+		ID:               "tier-standard-2026q3",
+		Enabled:          true,
+		Tier:             "standard",
+		RequiredUserType: "standard",
+		ModelIDs:         []string{"glm-5.4", "kimi-k3.1-pro"},
+		Badge: struct {
+			Label string `json:"label"`
+		}{Label: "订阅优先"},
+	}}
+
+	applyTiers(models, tiers)
+	for _, m := range models {
+		if m.Locked {
+			t.Errorf("%s 属于订阅优先档位，不应被标成 Locked", m.ID)
+		}
 	}
 }

@@ -609,6 +609,7 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("force") == "1" {
 		usage.InvalidateLiveCache(variant.Intl)
 		usage.InvalidateLiveCache(variant.CN)
+		s.clearAccountLiveCache("", "")
 	}
 	cfg, err := config.Load()
 	var selected []string

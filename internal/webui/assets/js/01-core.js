@@ -8,7 +8,7 @@
   var nativeMode = false;
   var busy = false;
   var selectedIntlModels = [];
-  var selectedCNModels = [];
+  var selectedCNModels = null;
   var curatedCNModels = ["hy4free", "hy3", "deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3", "minimax-m2.5", "kimi-k2.6"];
   // selectedFromState 标记"已选模型"是否已经由 /api/state 初始化过。
   // /api/state 读本地配置、毫秒级返回；/api/usage 要拉双端账单，
@@ -170,7 +170,7 @@
   function isCNModelSelected(modelId) {
     if (!modelId) return false;
     var targetId = String(modelId).toLowerCase();
-    if (!selectedCNModels || selectedCNModels.length === 0) {
+    if (!Array.isArray(selectedCNModels)) {
       return isCNModelCurated(targetId);
     }
     for (var i = 0; i < selectedCNModels.length; i++) {
@@ -222,7 +222,11 @@
     return fetch(path, opts).then(function (res) {
       return res.json().catch(function () { return { error: "响应无法解析" }; })
         .then(function (data) {
-          if (!res.ok) throw new Error(data && data.error ? data.error : "HTTP " + res.status);
+          if (!res.ok) {
+            var err = new Error(data && data.error ? data.error : "HTTP " + res.status);
+            err.data = data;
+            throw err;
+          }
           return data;
         });
     });

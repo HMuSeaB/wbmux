@@ -286,3 +286,44 @@ func SendChatProbe(probe *variant.Probe, id variant.ID) *ChatProbeResult {
 	}
 	return res
 }
+
+// FreeModelProbeResult 是「指定账号 + 指定免费模型」的单次连通性探测结果。
+type FreeModelProbeResult struct {
+	OK               bool    `json:"ok"`
+	Err              string  `json:"err,omitempty"`
+	Served           string  `json:"served,omitempty"`
+	Reply            string  `json:"reply,omitempty"`
+	PromptTokens     int     `json:"promptTokens,omitempty"`
+	CompletionTokens int     `json:"completionTokens,omitempty"`
+	Credit           float64 `json:"credit"`
+	LatencyMs        int64   `json:"latencyMs"`
+}
+
+// ProbeFreeModel 用指定账号凭据向 endpoint 发一条最小消息，验证某个已确认
+// 当前免费的模型是否真实连通。调用方负责先筛出 FreeNow 模型，避免误测付费
+// 模型产生积分消耗。与 SendChatProbe 不同：凭据与端点都由调用方传入，因此
+// 可以逐账号测试（不限于客户端当前登录态）。
+func ProbeFreeModel(endpoint string, id variant.ID, cred credential.Credential, model string) FreeModelProbeResult {
+	res := FreeModelProbeResult{}
+	if strings.TrimSpace(cred.Token) == "" {
+		res.Err = "凭据里没有可用的令牌"
+		return res
+	}
+	start := time.Now()
+	served, reply, ptok, ctok, credit, err := sendProbeMessage(strings.TrimRight(strings.TrimSpace(endpoint), "/"), cred, id, model)
+	res.LatencyMs = time.Since(start).Milliseconds()
+	if err != nil {
+		res.Err = err.Error()
+		return res
+	}
+	res.OK = true
+	res.Served = served
+	if res.Served == "" {
+		res.Served = model
+	}
+	res.Reply = truncate(strings.TrimSpace(reply), 60)
+	res.PromptTokens = ptok
+	res.CompletionTokens = ctok
+	res.Credit = credit
+	return res
+}

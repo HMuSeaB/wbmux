@@ -10,7 +10,6 @@
       showCredentialExportModal("intl");
     });
   }
-  document.getElementById("btn-probe").addEventListener("click", runProbe);
   document.getElementById("btn-inject").addEventListener("click", runInject);
   var btnInjectCN = document.getElementById("btn-inject-cn-intl");
   if (btnInjectCN) btnInjectCN.addEventListener("click", runInjectCNToIntl);
@@ -48,6 +47,52 @@
   if (btnGrowthCompClaim) btnGrowthCompClaim.addEventListener("click", claimDomesticCompensation);
   var btnGrowthClaimAll = document.getElementById("btn-growth-claim-all");
   if (btnGrowthClaimAll) btnGrowthClaimAll.addEventListener("click", claimAllDomesticTasks);
+
+  // 成长中心：所有国内账号概览与批量操作
+  var btnGrowthAcctRefresh = document.getElementById("btn-growth-acct-refresh");
+  if (btnGrowthAcctRefresh) btnGrowthAcctRefresh.addEventListener("click", function () { loadDomesticGrowthAccounts(false); });
+  var btnGrowthAcctAddCn = document.getElementById("btn-growth-acct-add-cn");
+  if (btnGrowthAcctAddCn) {
+    btnGrowthAcctAddCn.addEventListener("click", function () {
+      showTokenImportModal("cn", false, function () {
+        loadDomesticGrowthAccounts(false);
+        loadDomesticGrowth(true);
+      });
+    });
+  }
+  var btnGrowthAcctClaimSel = document.getElementById("btn-growth-acct-claim-selected");
+  if (btnGrowthAcctClaimSel) {
+    btnGrowthAcctClaimSel.addEventListener("click", function () {
+      batchDomesticAccounts("claim", collectGrowthAcctRefs(), false);
+    });
+  }
+  var btnGrowthAcctSweepSel = document.getElementById("btn-growth-acct-sweep-selected");
+  if (btnGrowthAcctSweepSel) {
+    btnGrowthAcctSweepSel.addEventListener("click", function () {
+      batchDomesticAccounts("sweep", collectGrowthAcctRefs(), false);
+    });
+  }
+  var btnGrowthAcctClaimAll = document.getElementById("btn-growth-acct-claim-all");
+  if (btnGrowthAcctClaimAll) {
+    btnGrowthAcctClaimAll.addEventListener("click", function () {
+      batchDomesticAccounts("claim", null, true);
+    });
+  }
+  var btnGrowthAcctSweepAll = document.getElementById("btn-growth-acct-sweep-all");
+  if (btnGrowthAcctSweepAll) {
+    btnGrowthAcctSweepAll.addEventListener("click", function () {
+      if (!confirm("为账号池里全部国内账号一键扫荡成长任务并领奖？（逐账号使用各自凭据执行）")) return;
+      batchDomesticAccounts("sweep", null, true);
+    });
+  }
+  var chkGrowthAcctAll = document.getElementById("chk-growth-acct-select-all");
+  if (chkGrowthAcctAll) {
+    chkGrowthAcctAll.addEventListener("change", function () {
+      var on = !!this.checked;
+      document.querySelectorAll(".growth-acct-cb").forEach(function (cb) { cb.checked = on; });
+      syncGrowthAcctButtons();
+    });
+  }
 
   var btnBuddyOpen1 = document.getElementById("btn-buddy-open-1");
   if (btnBuddyOpen1) btnBuddyOpen1.addEventListener("click", function () { openBuddyBlindBox(1); });
@@ -140,33 +185,50 @@
     loadCheckinStatus();
   });
   document.getElementById("btn-checkin-claim").addEventListener("click", claimCheckin);
-  var btnCheckinIntlSim = document.getElementById("btn-checkin-intl-simulate");
-  if (btnCheckinIntlSim) {
-    btnCheckinIntlSim.addEventListener("click", function () {
-      runIntlActiveSimulation(this, document.getElementById("checkin-intl-simulate-box"));
+  // 多账号签到按钮
+  var btnMultiCheckinAdd = document.getElementById("btn-multi-checkin-add-account");
+  if (btnMultiCheckinAdd) {
+    btnMultiCheckinAdd.addEventListener("click", function () {
+      showTokenImportModal("cn", false, refreshMultiCheckin);
     });
   }
-  document.getElementById("chk-checkin-auto").addEventListener("change", function () {
-    var box = document.getElementById("checkin-auto-note");
-    var on = this.checked;
-    api("/api/checkin/auto-toggle", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: on })
-    }).then(function () {
-      toast(on ? "已打开自动签到" : "已关闭自动签到", "ok");
-      if (box) {
-        clear(box);
-        box.appendChild(el("div", { class: "note",
-          text: on ? "下次打开这一页会自动签到。" : "已关闭：这一页不会再自动领，只显示状态。" }));
-      }
-    }).catch(function (e) {
-      toast("保存失败：" + e.message, "bad");
-      // 存失败就把勾还原，别让界面显示一个并不生效的状态。
-      document.getElementById("chk-checkin-auto").checked = !on;
+  var btnMultiCheckinAddIntl = document.getElementById("btn-multi-checkin-add-intl-account");
+  if (btnMultiCheckinAddIntl) {
+    btnMultiCheckinAddIntl.addEventListener("click", function () {
+      showTokenImportModal("intl", false, refreshMultiCheckin);
     });
-  });
-
+  }
+  var btnMultiCheckinRefresh = document.getElementById("btn-multi-checkin-refresh");
+  if (btnMultiCheckinRefresh) btnMultiCheckinRefresh.addEventListener("click", refreshMultiCheckin);
+  var btnMultiCheckinSelected = document.getElementById("btn-multi-checkin-claim-selected");
+  if (btnMultiCheckinSelected) {
+    btnMultiCheckinSelected.addEventListener("click", function () {
+      claimMultiCheckin(collectMultiCheckinRefs(), false);
+    });
+  }
+  var btnMultiCheckinAll = document.getElementById("btn-multi-checkin-claim-all");
+  if (btnMultiCheckinAll) {
+    btnMultiCheckinAll.addEventListener("click", function () {
+      if (!confirm("为账号池里全部国内账号领取今日签到积分？（已签过的不会重复领）")) return;
+      claimMultiCheckin(null, true);
+    });
+  }
+  var chkMultiCheckinAll = document.getElementById("chk-multi-checkin-select-all");
+  if (chkMultiCheckinAll) {
+    chkMultiCheckinAll.addEventListener("change", function () {
+      var on = !!this.checked;
+      document.querySelectorAll(".multi-checkin-cb").forEach(function (cb) { cb.checked = on; });
+      syncMultiCheckinButtons();
+    });
+  }
+  var btnIntlActiveRefresh = document.getElementById("btn-intl-active-refresh");
+  if (btnIntlActiveRefresh) btnIntlActiveRefresh.addEventListener("click", loadIntlActivity);
+  var btnIntlActiveAdd = document.getElementById("btn-intl-active-add-account");
+  if (btnIntlActiveAdd) {
+    btnIntlActiveAdd.addEventListener("click", function () {
+      showTokenImportModal("intl", false, function () { loadIntlActivity(); });
+    });
+  }
   // 客户端自动更新开关与自定义路径
   document.getElementById("chk-client-update").addEventListener("change", function () {
     var cb = this;
@@ -295,7 +357,7 @@
   api("/api/state").then(function (st) {
     state = st;
     selectedIntlModels = (st && st.selectedIntlModels) || [];
-    selectedCNModels = (st && st.selectedCNModels) || [];
+    selectedCNModels = st && Array.isArray(st.selectedCNModels) ? st.selectedCNModels : null;
     if (st && Array.isArray(st.curatedCNModels) && st.curatedCNModels.length) {
       curatedCNModels = st.curatedCNModels;
     }
@@ -327,13 +389,7 @@
     // 异步拉取模型连通性雷达快照
     loadModelRadar(true);
 
-    // 每日签到同样在**打开界面时**就跑，不要求用户切到那个 tab。
-    //
-    // 用户的原话："最好放在第一页，这样一打开 wbmux 就签上了，而不是切换到
-    // 那个 tab"。签到的价值全在"顺手"，要求人专门去点一下，多半就断了连签。
-    // 与 loadUsage 的区别：这一条会**改账号状态**（领积分、改连签天数），
-    // 所以只在"该领"时才发写请求（判断在服务端，见 checkin.AutoClaim），
-    // 并且签完要在界面上明说"这次是自动签的"，不能悄悄做。
+    // Startup shows status without claiming rewards.
     loadCheckin(true);
 
     document.getElementById("btn-mig-scan").disabled = !(migFrom && migTo);

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/telemetry"
@@ -43,6 +44,26 @@ type RefreshResult struct {
 
 var authRefreshBaseURL = OfficialBaseURL
 
+// authRefreshCNBaseURL 是国内版账号的令牌刷新网关。国内版登录/授权链路
+// （LoginFlowManager 的 CN 分支）走 copilot.tencent.com；此前刷新请求一律
+// 发往国际版 www.workbuddy.ai，国内账号的 RefreshToken 在那里不被识别
+// （invalid or expired refresh_token），401 后自动保鲜必然失败。
+var authRefreshCNBaseURL = OfficialCNBaseURL
+
+// isCNAuthDomain 判断账号域是否属于国内版授权体系。
+func isCNAuthDomain(domain string) bool {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" {
+		return false
+	}
+	for _, suffix := range []string{".codebuddy.cn", ".workbuddy.cn", "copilot.tencent.com"} {
+		if d == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(d, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // SetAuthRefreshBaseURLForTest 供单元测试注入 mock 授权中心地址
 func SetAuthRefreshBaseURLForTest(u string) func() {
 	prev := authRefreshBaseURL
@@ -67,22 +88,33 @@ func DoTokenRefresh(ctx context.Context, client *http.Client, probe *variant.Pro
 		domain = OfficialAuthDomain
 	}
 
-	refreshURL := authRefreshBaseURL + "/v2/plugin/auth/token/refresh"
+	refreshBase := authRefreshBaseURL
+	if authRefreshBaseURL == OfficialBaseURL && isCNAuthDomain(domain) {
+		refreshBase = authRefreshCNBaseURL
+	}
+	refreshURL := refreshBase + "/v2/plugin/auth/token/refresh"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, refreshURL, bytes.NewReader([]byte("{}")))
 	if err != nil {
 		return nil, fmt.Errorf("创建刷新请求失败: %w", err)
 	}
 
 	homeDir := ""
+	goos := ""
 	if probe != nil {
 		homeDir = probe.Home
+		goos = probe.GOOS
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Domain", domain)
+	if isCNAuthDomain(domain) {
+		req.Header.Set("Origin", OfficialCNOrigin)
+		req.Header.Set("Referer", OfficialCNOrigin+"/")
+		req.Header.Set("X-Product", "SaaS")
+	}
 	req.Header.Set("X-Refresh-Token", refreshToken)
 	req.Header.Set("X-Auth-Refresh-Source", "plugin")
-	req.Header.Set("User-Agent", telemetry.UserAgent(homeDir))
+	req.Header.Set("User-Agent", telemetry.UserAgent(goos))
 	if devID := telemetry.DeviceID(homeDir); devID != "" {
 		req.Header.Set("X-Device-Id", devID)
 	}
@@ -170,30 +202,137 @@ func RefreshAccount(ctx context.Context, client *http.Client, probe *variant.Pro
 		return nil, fmt.Errorf("账号 [%s] 未保存 RefreshToken，无法自动刷新", target.Nickname)
 	}
 
-	res, err := DoTokenRefresh(ctx, client, probe, target.RefreshToken, target.Domain)
+	// 按 (side, target.ID) 合并并发刷新请求（singleflight）：
+	//  - 同一账号多个并发调用共享同一次官方刷新网络交换，避免 RefreshToken 轮换互相作废；
+	//  - 内部刷新使用脱离首个调用方的独立上下文，防止单个调用方超时/断连连累同组其他等待者，
+	//    但当所有等待者均已取消时立即中止底层请求，避免泄露后台协程。
+	key := refreshKey{side, target.ID}
+	refreshMu.Lock()
+	f := refreshing[key]
+	if f == nil {
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		f = &refreshFlight{
+			done:   make(chan struct{}),
+			cancel: cancel,
+		}
+		refreshing[key] = f
+		snapshot := *target
+		go func(f *refreshFlight, snapshot Account) {
+			defer cancel()
+			out, err := refreshVaultAccount(flightCtx, client, probe, side, snapshot)
+			refreshMu.Lock()
+			if out != nil {
+				f.result = *out
+			}
+			f.err = err
+			delete(refreshing, key)
+			close(f.done)
+			refreshMu.Unlock()
+		}(f, snapshot)
+	}
+	f.waiters++
+	refreshMu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		refreshMu.Lock()
+		f.waiters--
+		if f.waiters <= 0 && f.cancel != nil {
+			f.cancel()
+		}
+		refreshMu.Unlock()
+		return nil, ctx.Err()
+	case <-f.done:
+		if f.err != nil {
+			return nil, f.err
+		}
+		out := f.result
+		return &out, nil
+	}
+}
+
+type refreshKey struct {
+	side variant.ID
+	id   string
+}
+type refreshFlight struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	result  Account
+	err     error
+}
+
+var refreshMu sync.Mutex
+var refreshing = map[refreshKey]*refreshFlight{}
+
+func sameRefreshGeneration(a, b Account) bool {
+	return a.ID == b.ID && a.UID == b.UID && a.CreatedAt == b.CreatedAt && a.Token == b.Token && a.RefreshToken == b.RefreshToken
+}
+
+func refreshVaultAccount(ctx context.Context, client *http.Client, probe *variant.Probe, side variant.ID, original Account) (*Account, error) {
+	list, err := ListAccounts(nil, side)
 	if err != nil {
 		return nil, err
 	}
-
-	target.Token = res.AccessToken
-	if res.RefreshToken != "" {
-		target.RefreshToken = res.RefreshToken
+	current := false
+	for _, a := range list {
+		if sameRefreshGeneration(a, original) {
+			current = true
+			break
+		}
 	}
-	if res.ExpiresAt > 0 {
-		target.ExpiresAt = res.ExpiresAt
+	if !current {
+		return nil, errors.New("刷新前账号凭据已发生变更，放弃旧快照刷新")
 	}
-	if res.RefreshExpiresAt > 0 {
-		target.RefreshExpiresAt = res.RefreshExpiresAt
+	domain := strings.TrimSpace(original.Domain)
+	if domain == "" && side == variant.CN {
+		domain = OfficialCNDomain
 	}
-	target.Domain = res.Domain
-	target.UpdatedAt = time.Now().UnixMilli()
-
-	saved, err := SaveAccount(probe, side, *target, target.Active)
+	if (side == variant.CN) != isCNAuthDomain(domain) {
+		return nil, fmt.Errorf("账号所属档位（%s）与授权域名（%s）不匹配，拒绝跨侧刷新", side, domain)
+	}
+	res, err := DoTokenRefresh(ctx, client, probe, original.RefreshToken, domain)
 	if err != nil {
-		return nil, fmt.Errorf("持久化刷新后的账号失败: %w", err)
+		return nil, err
 	}
-
-	return saved, nil
+	vaultMu.Lock()
+	defer vaultMu.Unlock()
+	list, err = listAccountsLocked(nil, side)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		a := &list[i]
+		if !sameRefreshGeneration(*a, original) {
+			continue
+		}
+		a.Token = res.AccessToken
+		if res.RefreshToken != "" {
+			a.RefreshToken = res.RefreshToken
+		}
+		if res.ExpiresAt > 0 {
+			a.ExpiresAt = res.ExpiresAt
+		}
+		if res.RefreshExpiresAt > 0 {
+			a.RefreshExpiresAt = res.RefreshExpiresAt
+		}
+		if res.Domain != "" && ((side == variant.CN) == isCNAuthDomain(res.Domain)) {
+			a.Domain = res.Domain
+		}
+		a.UpdatedAt = time.Now().UnixMilli()
+		if err := saveListLocked(side, list); err != nil {
+			return nil, err
+		}
+		if a.Active && probe != nil && (strings.HasPrefix(a.Token, "eyJ") || len(a.Token) >= 30) {
+			if err := Write(probe, side, CredentialOfAccount(*a)); err != nil {
+				return nil, err
+			}
+		}
+		out := *a
+		return &out, nil
+	}
+	return nil, errors.New("刷新期间账号已被删除或凭据已更新，已丢弃过期刷新结果")
 }
 
 // RefreshActiveIfNeeded 检查当前活跃账号是否即将在 minTTL 内到期，若是且具备 RefreshToken，则执行自动刷新。
