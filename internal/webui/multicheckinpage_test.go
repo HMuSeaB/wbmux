@@ -132,76 +132,36 @@ func TestMultiCheckinEndpoints(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 3) 自动签到：先查、只给未签账号领取；已签主号只标 already 不发领取请求。
-	resetHits()
-	auto := env.do(t, http.MethodPost, "/api/checkin/accounts/auto", "{}", true)
-	if auto.code != http.StatusOK {
-		t.Fatalf("多账号自动签到应 200，得到 %d: %s", auto.code, auto.body)
-	}
-	var autoRes struct {
-		Results []multicheckin.ClaimOutcome `json:"results"`
-		Claimed int                         `json:"claimed"`
-		Already int                         `json:"already"`
-		Failed  int                         `json:"failed"`
-		Credit  int                         `json:"credit"`
-		Note    string                      `json:"note"`
-	}
-	auto.decode(t, &autoRes)
-	if autoRes.Claimed != 1 || autoRes.Already != 1 || autoRes.Failed != 0 || autoRes.Credit != 100 {
-		t.Errorf("自动签到统计不对: %+v", autoRes)
-	}
-	if len(autoRes.Results) != 2 {
-		t.Fatalf("自动签到应覆盖 2 个国内账号，得到 %d: %s", len(autoRes.Results), auto.body)
-	}
-	for _, r := range autoRes.Results {
-		switch r.ID {
-		case "acc_main":
-			if !r.OK || !r.AlreadyCheckedIn || r.Skipped != "already" {
-				t.Errorf("已签主号应标为已签跳过: %+v", r)
-			}
-		case "acc_alt":
-			if !r.OK || r.AlreadyCheckedIn || r.Credit != 100 {
-				t.Errorf("未签备用号应被领取: %+v", r)
+	// Old auto endpoints must not look up or receive any reward, including
+	// accounts whose local configuration previously enabled auto check-in.
+	for _, legacy := range []bool{false, true} {
+		cfg, e := config.Load()
+		if e != nil {
+			t.Fatal(e)
+		}
+		cfg.AutoCheckin = &legacy
+		if e := config.Save(cfg); e != nil {
+			t.Fatal(e)
+		}
+		resetHits()
+		for _, path := range []string{"/api/checkin/accounts/auto", "/api/checkin/auto", "/api/checkin/auto-toggle"} {
+			r := env.do(t, http.MethodPost, path, `{"enabled":true}`, true)
+			if r.code != http.StatusForbidden {
+				t.Fatalf("%s: %d", path, r.code)
 			}
 		}
+		r := env.do(t, http.MethodGet, "/api/checkin/auto-toggle", "", true)
+		var out struct{ Enabled, Available bool }
+		r.decode(t, &out)
+		if r.code != 200 || out.Enabled || out.Available {
+			t.Fatal("old auto toggle advertised enabled")
+		}
+		mu.Lock()
+		if len(statusHits) > 0 || len(claimHits) > 0 {
+			t.Error("automatic path made requests")
+		}
+		mu.Unlock()
 	}
-	mu.Lock()
-	if claimHits["Bearer tok-alt"] != 1 || len(claimHits) != 1 {
-		t.Errorf("自动签到只应给未签的备用号发领取请求，得到 %v", claimHits)
-	}
-	if statusHits["Bearer tok-main"] == 0 || statusHits["Bearer tok-alt"] == 0 {
-		t.Errorf("自动签到应先逐账号查状态，得到 %v", statusHits)
-	}
-	mu.Unlock()
-
-	// 4) 自动签到关闭时直接跳过，不发任何上游请求。
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("读取配置失败: %v", err)
-	}
-	off := false
-	cfg.AutoCheckin = &off
-	if err := config.Save(cfg); err != nil {
-		t.Fatalf("保存配置失败: %v", err)
-	}
-	resetHits()
-	disabled := env.do(t, http.MethodPost, "/api/checkin/accounts/auto", "{}", true)
-	if disabled.code != http.StatusOK {
-		t.Fatalf("关闭自动签到时也应 200 返回说明，得到 %d: %s", disabled.code, disabled.body)
-	}
-	var disabledRes struct {
-		Skipped string `json:"skipped"`
-		Note    string `json:"note"`
-	}
-	disabled.decode(t, &disabledRes)
-	if disabledRes.Skipped != "disabled" || disabledRes.Note == "" {
-		t.Errorf("关闭自动签到应返回 skipped=disabled 与说明: %+v", disabledRes)
-	}
-	mu.Lock()
-	if len(statusHits) != 0 || len(claimHits) != 0 {
-		t.Errorf("关闭自动签到后不应访问上游: status=%v claim=%v", statusHits, claimHits)
-	}
-	mu.Unlock()
 
 	// 5) 方法约束与鉴权。
 	if res := env.do(t, http.MethodPost, "/api/checkin/accounts", "{}", true); res.code != http.StatusMethodNotAllowed {

@@ -262,17 +262,8 @@
       loadClientUpdateState();
       refreshClientProcStatus();
     }
-    // 签到**不在切页时重发写请求**。
-    //
-    // 打开界面时已经签过一遍（loadCheckin(true)，见启动段）。切回来再发一次
-    // POST /api/checkin/auto 是多余的写操作——服务端虽然幂等，但"用户只是切了
-    // 个 tab"不该产生一次改账号状态的请求。已经拿到了状态就直接重绘，
-    // 拿不到（启动时那次失败了）才重新查一次。
+    // Check-in navigation only reuses or refreshes status.
     if (page === "checkin") {
-      // renderCheckin 只重绘 #checkin-body，不动 #checkin-auto-note，
-      // 所以启动时那句"打开 wbmux 时已自动签：…"会留在原处——正是想要的。
-      // 它不会被清掉，是因为那个提示是**这一趟界面会话里发生过的事实**，
-      // 不该因为切了个 tab 就消失。
       if (checkinLast) {
         renderCheckin(checkinLast);
         refreshCheckinButtons();
@@ -797,9 +788,7 @@
   // 两个按钮对应两种性质：刷新是读，领取是写。进页面只读，写必须由用户亲手点。
   var checkinLast = null;
   var checkinBusyFlag = false;
-  // checkinAsked 记录"这一趟界面会话里已经问过服务端要不要签了"。
-  // 与 checkinLast 的区别：后者是**结果**（失败时为 null），前者是**事实**。
-  // 分开记才能做到"失败也不重发"。
+  // Load the initial status once; manual refresh is separate.
   var checkinAsked = false;
 
   function checkinBusy(on) {
@@ -887,18 +876,7 @@
     });
   }
 
-  // 进页面时**先自动签到**，再按结果渲染。
-  //
-  // 为什么整页只调一个接口而不是"先查再决定要不要领"：那个判断放在服务端
-  // （checkin.AutoClaim）——页面随时可能被刷新、被后台标签页重载，判断放前端
-  // 就会出现同一时刻多次请求。这里只管调一次、把结果如实显示出来。
-  //
-  // 手动重查走 loadCheckinStatus（只读），能清楚区分"我点的是刷新"与
-  // "页面自己在自动签"——两者性质不同，不该共用一个入口。
-  //
-  // atBoot 为 true 表示是**打开界面时**自动跑的（不是用户切到这一页）。
-  // updateCheckinBadge 同步更新侧边栏上的签到徽章状态
-  // updateCheckinBadge 同步更新侧边栏上的签到徽章状态
+  // Check-in read/display state.
   function updateCheckinBadge(data) {
     var b = document.getElementById("nav-checkin-badge");
     if (!b) return;
@@ -968,75 +946,14 @@
     }
   }
 
-  // 两种情况都照常签，区别只在提示语：打开界面时用户可能压根没在看这一页，
-  // 得在页面上留一句"刚才是自动签的"，免得他以为要手动补一次。
+  // Opening the page only reads status; writes require a user click.
   function loadCheckin(atBoot) {
-    var box = document.getElementById("checkin-body");
-    if (!box) return;
     if (checkinAsked) return;
     checkinAsked = true;
     if (atBoot) loadMultiCheckin(true);
-    loadAutoCheckinToggle();
-    clear(box);
-    box.appendChild(el("div", { class: "hint" },
-      [el("span", { class: "spinner" }), "正在检查今天的签到…"]));
-    checkinBusy(true);
-
-    api("/api/checkin/auto", { method: "POST" })
-      .then(function (data) {
-        var st = data.status || {};
-        if (data.skipped && /already|已签|已领/.test(data.skipped + (data.note || ""))) {
-          st.todayCheckedIn = true;
-        }
-        if (data.result && (data.result.alreadyCheckedIn || data.result.credit > 0)) {
-          st.todayCheckedIn = true;
-          if (data.result.streakDays > 0) st.streakDays = data.result.streakDays;
-        }
-        checkinLast = { side: data.side, label: data.label, status: st, skipped: data.skipped, note: data.note, result: data.result };
-        updateCheckinBadge(data);
-        renderAutoNote(data, atBoot);
-        updateUsageCheckinWidget();
-        if (data.status) {
-          renderCheckin(checkinLast);
-        } else {
-          clear(box);
-          box.appendChild(el("div", { class: "note warn",
-            text: data.note || "没读到签到状态。" }));
-          refreshCheckinButtons();
-        }
-      })
-      .catch(function (e) {
-        checkinLast = null;
-        updateCheckinBadge(null);
-        updateUsageCheckinWidget();
-        clear(box);
-        box.appendChild(el("div", { class: "note bad", text: "自动签到失败：" + e.message }));
-      })
-      .then(function () { checkinBusy(false); });
+    return loadCheckinStatus();
   }
 
-  // renderAutoNote 把"这次自动签到做了什么"明说出来。
-  //
-  // 这一步是硬要求：自动签**会改账号状态**，用户有权知道它刚才动没动、动了什么。
-  // 悄悄签掉、只显示一个"已签到"，等于把写操作藏起来。
-  function renderAutoNote(data, atBoot) {
-    var box = document.getElementById("checkin-auto-note");
-    if (!box) return;
-    clear(box);
-    var note = data && data.note;
-    if (!note) return;
-    if (atBoot) {
-      // 打开界面时就签掉了：用户这一趟可能根本没看这一页，
-      // 所以除了说明做了什么，还要点明"你不用再点一次"。
-      note = "打开 wbmux 时已自动签：" + note;
-    }
-    var cls = "note ok";
-    if (data.skipped === "unavailable") cls = "note warn";
-    else if (data.skipped === "disabled") cls = "note";
-    box.appendChild(el("div", { class: cls, text: note }));
-  }
-
-  // renderClientUpdateState 把"当前是开还是关"写在开关旁边。
   function renderClientUpdateState(on) {
     var s = document.getElementById("client-update-state");
     if (!s) return;
@@ -1216,14 +1133,6 @@
       .then(function () { checkinBusy(false); });
   }
 
-  function loadAutoCheckinToggle() {
-    var cb = document.getElementById("chk-checkin-auto");
-    if (!cb) return;
-    api("/api/checkin/auto-toggle")
-      .then(function (d) { cb.checked = !!d.enabled; })
-      .catch(function () { cb.checked = true; });  // 读不到就按默认（开）
-  }
-
   function renderCheckin(data) {
     updateCheckinBadge(data);
     var box = document.getElementById("checkin-body");
@@ -1304,10 +1213,9 @@
 
   // ---------- 多账号每日签到 ----------
   // 账号池里每个国内版账号各自查询/领取；国际版只显示状态。
-  // 打开界面时（atBoot）会先走一次 /api/checkin/accounts/auto：先查、未签才领。
+  // 打开界面只查询，不领取。
   var multiCheckinData = null;
   var multiCheckinBusyFlag = false;
-  var multiCheckinAutoDone = false;
 
   function setMultiCheckinBusy(on) {
     multiCheckinBusyFlag = on;
@@ -1328,17 +1236,6 @@
       all.checked = boxes.length > 0 && checked.length === boxes.length;
       all.disabled = boxes.length === 0;
     }
-  }
-
-  function renderMultiAutoNote(res) {
-    var box = document.getElementById("multi-checkin-note");
-    if (!box || !res) return;
-    if (res.skipped === "disabled") return;
-    var results = res.results || [];
-    if (!results.length && !res.note) return;
-    clear(box);
-    var cls = (res.failed > 0 || res.skipped === "error") ? "note warn" : "note ok";
-    box.appendChild(el("div", { class: cls, style: "margin-bottom:8px", text: res.note || "多账号自动签到完成" }));
   }
 
   function renderMultiCheckin(data) {
@@ -1424,17 +1321,7 @@
         el("span", { class: "spinner" }), "正在读取多账号签到状态…"
       ]));
     }
-    var before = Promise.resolve(null);
-    if (atBoot && !multiCheckinAutoDone) {
-      multiCheckinAutoDone = true;
-      before = api("/api/checkin/accounts/auto", { method: "POST" }).catch(function (e) {
-        return { skipped: "error", note: "多账号自动签到失败：" + e.message, results: [], failed: 1 };
-      });
-    }
-    before.then(function (autoRes) {
-      if (autoRes) renderMultiAutoNote(autoRes);
-      return api("/api/checkin/accounts?ts=" + Date.now());
-    }).then(function (data) {
+    return api("/api/checkin/accounts?ts=" + Date.now()).then(function (data) {
       multiCheckinData = data || { accounts: [] };
       renderMultiCheckin(multiCheckinData);
     }).catch(function (e) {
@@ -1502,24 +1389,8 @@
   }
 
   // ---------- 国际版每日活跃打卡（多账号） ----------
-  // 账号池里每个国际版账号各自查询连续活跃、各自模拟今日活跃会话；
-  // 模拟成功后服务端按账号记录“今日已完成”，自动任务每天 8 点后补跑未完成的账号。
+  // Read-only activity history. Serialize only explicit milestone redemption clicks.
   var intlActiveBusyFlag = false;
-
-  function syncIntlActiveButtons() {
-    var boxes = document.querySelectorAll(".intl-active-cb");
-    var checked = document.querySelectorAll(".intl-active-cb:checked").length;
-    var btnSel = document.getElementById("btn-intl-active-simulate-selected");
-    if (btnSel) btnSel.disabled = intlActiveBusyFlag || checked === 0;
-    ["btn-intl-active-simulate-all", "btn-intl-active-refresh"].forEach(function (id) {
-      var b = document.getElementById(id);
-      if (b) b.disabled = intlActiveBusyFlag;
-    });
-    boxes.forEach(function (cb) { cb.disabled = intlActiveBusyFlag; });
-    var chkAll = document.getElementById("chk-intl-active-select-all");
-    if (chkAll) chkAll.checked = boxes.length > 0 && checked === boxes.length;
-  }
-
   function renderIntlActive(data) {
     var box = document.getElementById("intl-active-body");
     if (!box) return;
@@ -1530,25 +1401,17 @@
     if (!list.length) {
       box.appendChild(el("div", { class: "hint",
         text: "账号池里还没有国际版账号。点上方「＋ 添加国际账号」加入（不抢占当前主账号），添加后这里会列出每个账号的活跃打卡状态。" }));
-      syncIntlActiveButtons();
       return;
     }
     list.forEach(function (a) {
       var name = a.nickname || a.uid || a.id;
       var card = el("div", { class: "card", style: "padding:12px 14px;margin-bottom:10px" });
-      var cb = el("input", { type: "checkbox", class: "intl-active-cb", style: "margin:0" });
-      cb.setAttribute("data-side", a.side || "intl");
-      cb.setAttribute("data-id", a.id);
-      cb.addEventListener("change", syncIntlActiveButtons);
       var headKids = [
-        cb,
         el("span", { style: "font-weight:600;font-size:13px;color:var(--ink-1)", text: name }),
         el("span", { class: "pill ghost", style: "font-size:10.5px", text: "国际版" })
       ];
       if (a.isMain) headKids.push(el("span", { class: "pill ok", style: "font-size:10.5px", text: "当前主账号" }));
       if (a.hasRefreshToken) headKids.push(el("span", { class: "pill ghost", style: "font-size:10.5px", text: "⚡ 自动保鲜" }));
-      headKids.push(el("span", { class: "pill " + (a.simulatedToday ? "ok" : "warn"), style: "font-size:10.5px",
-        text: a.simulatedToday ? "今日已模拟" : "今日未模拟" }));
       if (a.streak) {
         var stText = "连签 " + (a.streak.days || 0) + " 天";
         if (a.streak.monthTotalDays) stText += " · 本月 " + a.streak.monthTotalDays + " 天";
@@ -1560,7 +1423,7 @@
       }, headKids));
       if (!a.ok) {
         card.appendChild(el("div", { class: "note warn", style: "margin-top:8px",
-          text: "读取连续活跃状态失败：" + (a.err || "凭据不可用或网络异常") + "。仍可勾选后尝试模拟今日活跃。" }));
+          text: "读取连续活跃状态失败：" + (a.err || "凭据不可用或网络异常") + "。可稍后刷新状态。" }));
       } else if (a.streak && a.streak.tiers && a.streak.tiers.length) {
         var claimable = a.streak.tiers.filter(function (t) { return t.status === "claimable"; });
         if (claimable.length) {
@@ -1582,7 +1445,6 @@
       }
       box.appendChild(card);
     });
-    syncIntlActiveButtons();
   }
 
   function loadIntlActivity() {
@@ -1600,68 +1462,12 @@
         clear(box);
         box.appendChild(el("div", { class: "note bad", text: "读取国际账号活跃状态失败：" + e.message }));
         if (noteEl) noteEl.textContent = "";
-        syncIntlActiveButtons();
-      });
-  }
-
-  function collectIntlActiveRefs() {
-    var refs = [];
-    document.querySelectorAll(".intl-active-cb:checked").forEach(function (cb) {
-      refs.push({ side: cb.getAttribute("data-side") || "intl", id: cb.getAttribute("data-id") });
-    });
-    return refs;
-  }
-
-  function renderIntlActiveResults(results) {
-    var box = document.getElementById("intl-active-result");
-    if (!box) return;
-    clear(box);
-    if (!results.length) { box.hidden = true; return; }
-    box.hidden = false;
-    results.forEach(function (r) {
-      var name = r.nickname || r.uid || r.id;
-      var line;
-      if (r.skipped === "already") line = "今日已完成，跳过（未重复调用）";
-      else if (!r.ok) line = "失败：" + (r.err || "未知错误");
-      else {
-        line = "模拟成功：模型 " + (r.model || "?") + " · 耗时 " + (r.durationMs || 0) + "ms（首字 " + (r.ttftMs || 0) + "ms）";
-        if (r.creditNote) line += " · " + r.creditNote;
-      }
-      box.appendChild(el("div", { class: "note " + (r.ok ? "ok" : "bad"), style: "margin:4px 0",
-        text: "国际版 · " + name + "：" + line }));
-    });
-  }
-
-  function simulateIntlAccounts(payload) {
-    if (intlActiveBusyFlag) return;
-    intlActiveBusyFlag = true;
-    syncIntlActiveButtons();
-    var noteEl = document.getElementById("intl-active-note");
-    var resBox = document.getElementById("intl-active-result");
-    if (noteEl) noteEl.textContent = "正在为国际账号模拟今日活跃对话（逐个调用限免模型并上报遥测，请稍候）…";
-    if (resBox) { resBox.hidden = true; clear(resBox); }
-    api("/api/growth/intl/accounts/simulate-active", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    }).then(function (res) {
-      if (noteEl) noteEl.textContent = res.note || "模拟完成";
-      toast(res.note || "国际账号模拟活跃完成", (res.failed || 0) > 0 ? "bad" : "ok");
-      renderIntlActiveResults(res.results || []);
-      intlActiveBusyFlag = false;
-      loadIntlActivity();
-    }).catch(function (e) {
-      intlActiveBusyFlag = false;
-      if (noteEl) noteEl.textContent = "模拟活跃失败：" + e.message;
-      toast("模拟活跃失败：" + e.message, "bad");
-      syncIntlActiveButtons();
-    });
+        });
   }
 
   function redeemIntlActiveTier(acc, tier, btn) {
     if (intlActiveBusyFlag) return;
     intlActiveBusyFlag = true;
-    syncIntlActiveButtons();
     if (btn) btn.disabled = true;
     api("/api/growth/redeem", {
       method: "POST",
@@ -1675,7 +1481,6 @@
     }).catch(function (e) {
       intlActiveBusyFlag = false;
       toast("兑换失败：" + e.message, "bad");
-      syncIntlActiveButtons();
     });
   }
 

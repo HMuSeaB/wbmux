@@ -2,7 +2,6 @@ package usage
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -136,6 +135,7 @@ type LivePackage struct {
 // LiveAccount 是一侧的实时账号数据。OK 为 false 时 Err 说明原因
 // （最常见：该侧没登录，或客户端装的位置没探测到）。
 type LiveAccount struct {
+	Stale    bool          `json:"stale,omitempty"`
 	OK       bool          `json:"ok"`
 	Err      string        `json:"err,omitempty"`
 	Models   []LiveModel   `json:"models"`
@@ -318,7 +318,9 @@ func LiveAccounts(probe *variant.Probe) map[string]*LiveAccount {
 		acc, hasData := liveCache.data[id]
 		at, hasAt := liveCache.at[id]
 		if hasData && acc != nil {
-			out[string(id)] = acc
+			snapshot := *acc
+			snapshot.Stale = !hasAt || time.Since(at) >= liveCacheTTL || acc.ModelCapsVersion < liveModelCapsVersion
+			out[string(id)] = &snapshot
 			if acc.ModelCapsVersion < liveModelCapsVersion {
 				// 旧磁盘快照没有思考能力字段，不能直接拿去注入：
 				// 同步重拉一次，让 supportsReasoning/reasoning 落地。
@@ -379,7 +381,9 @@ func LiveAccounts(probe *variant.Probe) map[string]*LiveAccount {
 		if old, ok := liveCache.data[r.id]; ok && old != nil && old.OK && !r.acc.OK {
 			// 刷新失败：保留旧快照，别把已有数据抹成错误态。
 			if _, exists := out[string(r.id)]; !exists {
-				out[string(r.id)] = old
+				snapshot := *old
+				snapshot.Stale = true
+				out[string(r.id)] = &snapshot
 			}
 			continue
 		}
@@ -429,6 +433,10 @@ func InvalidateLiveCache(id variant.ID) {
 // ValidateAndProbeToken 使用真实 UA 与设备指纹向官方 /v3/config 发起一次探测，
 // 校验 Token 的合法性，并解析出可用模型与账号信息。
 func ValidateAndProbeToken(id variant.ID, token, uid string) (*credential.Credential, error) {
+	return validateAndProbeToken(id, token, uid, liveJSON)
+}
+
+func validateAndProbeToken(id variant.ID, token, requestedUID string, fetch func(string, string, string, string, string, io.Reader, map[string]string) ([]byte, error)) (*credential.Credential, error) {
 	token = strings.TrimSpace(token)
 	token = strings.TrimPrefix(token, "Bearer ")
 	token = strings.TrimSpace(token)
@@ -441,21 +449,13 @@ func ValidateAndProbeToken(id variant.ID, token, uid string) (*credential.Creden
 		return nil, fmt.Errorf("不支持的后端档位: %s", id)
 	}
 
-	if uid == "" {
-		uid = extractUIDFromJWT(token)
-	}
-
-	hdr := liveCommonHeaders(id)
-	// 发起最小探测请求：GET /v3/config
-	data, err := liveJSON(endpoint, "/v3/config", http.MethodGet, token, uid, nil, hdr)
+	// A user-entered UID is only a comparison, never sent as identity evidence.
+	data, err := fetch(endpoint, "/v3/config", http.MethodGet, token, "", nil, liveCommonHeaders(id))
 	if err != nil {
 		return nil, fmt.Errorf("Token 验证失败: %w", err)
 	}
 
 	var cfg struct {
-		Models []struct {
-			ModelId string `json:"modelId"`
-		} `json:"models"`
 		Account struct {
 			UID      string `json:"uid"`
 			Nickname string `json:"nickname"`
@@ -465,16 +465,21 @@ func ValidateAndProbeToken(id variant.ID, token, uid string) (*credential.Creden
 			Nickname string `json:"nickname"`
 		} `json:"user"`
 	}
-	_ = json.Unmarshal(data, &cfg)
-
-	finalUID := uid
-	if cfg.Account.UID != "" {
-		finalUID = cfg.Account.UID
-	} else if cfg.User.UID != "" {
-		finalUID = cfg.User.UID
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("官方账号资料无法解析")
+	}
+	finalUID, userUID := strings.TrimSpace(cfg.Account.UID), strings.TrimSpace(cfg.User.UID)
+	if finalUID != "" && userUID != "" && finalUID != userUID {
+		return nil, fmt.Errorf("官方账号资料的 UID 不一致")
 	}
 	if finalUID == "" {
-		finalUID = "imported-user"
+		finalUID = userUID
+	}
+	if finalUID == "" {
+		return nil, fmt.Errorf("官方接口未独立确认该令牌的 UID，未导入；请使用官方登录流程")
+	}
+	if entered := strings.TrimSpace(requestedUID); entered != "" && entered != finalUID {
+		return nil, fmt.Errorf("填写的 UID 与官方账号不一致，未导入")
 	}
 
 	nickname := cfg.Account.Nickname
@@ -498,45 +503,6 @@ func ValidateAndProbeToken(id variant.ID, token, uid string) (*credential.Creden
 		ExpiresAtMs:        time.Now().Add(30 * 24 * time.Hour).UnixMilli(),
 		RefreshExpiresAtMs: time.Now().Add(60 * 24 * time.Hour).UnixMilli(),
 	}, nil
-}
-
-// extractUIDFromJWT 尝试从 JWT payload 中提取 uid 或 sub。
-func extractUIDFromJWT(token string) string {
-	parts := strings.Split(token, ".")
-	if len(parts) < 2 {
-		return ""
-	}
-	seg := parts[1]
-	// base64 RawURLEncoding padding
-	if l := len(seg) % 4; l > 0 {
-		seg += strings.Repeat("=", 4-l)
-	}
-	raw, err := base64.URLEncoding.DecodeString(seg)
-	if err != nil {
-		raw, err = base64.StdEncoding.DecodeString(seg)
-		if err != nil {
-			return ""
-		}
-	}
-	var payload struct {
-		UID    string `json:"uid"`
-		Sub    string `json:"sub"`
-		UserId string `json:"userId"`
-		UserID string `json:"user_id"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return ""
-	}
-	if payload.UID != "" {
-		return payload.UID
-	}
-	if payload.Sub != "" {
-		return payload.Sub
-	}
-	if payload.UserId != "" {
-		return payload.UserId
-	}
-	return payload.UserID
 }
 
 // FetchAccountLive 用指定账号凭据拉取实时模型清单与积分包。

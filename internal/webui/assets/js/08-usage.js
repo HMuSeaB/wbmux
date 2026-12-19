@@ -140,7 +140,7 @@
     paneManual.appendChild(tokenLabel);
 
     var uidLabel = el("label", { style: "font-size:12px;font-weight:600;color:var(--ink-2);display:flex;flex-direction:column;gap:5px" }, [
-      "UID (可选，留空将自动从 Token 提取)：",
+      "UID（可选，仅用于核对；以官方确认结果为准）：",
       el("input", {
         id: "inp-import-uid",
         type: "text",
@@ -289,6 +289,7 @@
               setTimeout(function () {
                 closeModal();
                 loadUsage(true, true);
+                if (typeof loadAccountModels === "function") loadAccountModels(true);
                 if (typeof onDone === "function") onDone();
               }, 1200);
             } else if (pollRes.status === "failed" || pollRes.status === "expired") {
@@ -336,6 +337,7 @@
         toast(r.note || ("凭据导入成功！欢迎 " + (r.nickname || r.uid)), "ok");
         closeModal();
         loadUsage(true, true);
+        if (typeof loadAccountModels === "function") loadAccountModels(true);
         if (typeof onDone === "function") onDone();
       }).catch(function (e) {
         manualStatusBox.className = "note bad";
@@ -458,6 +460,7 @@
                   toast("已成功为「" + (a.nickname || a.uid) + "」保鲜换新 Token", "ok");
                   renderList();
                   loadUsage(true, true);
+                  if (typeof loadAccountModels === "function") loadAccountModels(true);
                 }).catch(function (e) {
                   toast("保鲜失败：" + e.message, "bad");
                   btnRefresh.disabled = false;
@@ -482,6 +485,7 @@
                   toast("已切换至 " + (a.nickname || a.uid), "ok");
                   renderList();
                   loadUsage(true, true);
+                if (typeof loadAccountModels === "function") loadAccountModels(true);
                 }).catch(function (e) {
                   toast("切换失败：" + e.message, "bad");
                   btnSwitch.disabled = false;
@@ -505,8 +509,16 @@
                 toast("账号已移除", "ok");
                 renderList();
                 loadUsage(true, true);
+                if (typeof loadAccountModels === "function") loadAccountModels(true);
               }).catch(function (e) {
-                toast("删除失败：" + e.message, "bad");
+                if (e.data && e.data.deleted === true) {
+                  toast(e.message, "bad");
+                  renderList();
+                  loadUsage(true, false);
+                  if (typeof loadAccountModels === "function") loadAccountModels(false);
+                } else {
+                  toast("删除失败：" + e.message, "bad");
+                }
               });
             }
           });
@@ -1089,6 +1101,19 @@
   }
 
   var lastUsageScanAt = 0;
+  var cnDesktopSyncPending = false;
+  // A saved preference is not evidence that the desktop manifest was updated.
+  function reportCNSelectionFailure(err, label) {
+    if (err.data && err.data.saved === true) {
+      selectedCNModels = Array.isArray(err.data.selected) ? err.data.selected : null;
+      cnDesktopSyncPending = true;
+      toast(err.message, "bad");
+      renderUsage();
+      return;
+    }
+    toast(label + "：" + err.message, "bad");
+  }
+
   function loadUsage(silent, force) {
     var now = Date.now();
     if (!silent && !force && (now - lastUsageScanAt < 15000)) {
@@ -1123,7 +1148,7 @@
       if (!selectedFromState && u && Array.isArray(u.selectedIntlModels) && u.selectedIntlModels.length) {
         selectedIntlModels = u.selectedIntlModels;
       }
-      if (!selectedFromState && u && Array.isArray(u.selectedCNModels) && u.selectedCNModels.length) {
+      if (!selectedFromState && u && Array.isArray(u.selectedCNModels)) {
         selectedCNModels = u.selectedCNModels;
       }
       if (u && Array.isArray(u.curatedCNModels) && u.curatedCNModels.length) {
@@ -1507,11 +1532,11 @@
 
       if (filterBtns["all"]) filterBtns["all"].textContent = "全部 (" + total + ")";
       if (filterBtns["curated"]) filterBtns["curated"].textContent = "精选 (" + curatedCount + ")";
-      if (filterBtns["injected"]) filterBtns["injected"].textContent = "已入国际端 (" + injectedCount + ")";
-      if (filterBtns["unadded"]) filterBtns["unadded"].textContent = "未入国际端 (" + unaddedCount + ")";
+      if (filterBtns["injected"]) filterBtns["injected"].textContent = "已勾选 (" + injectedCount + ")";
+      if (filterBtns["unadded"]) filterBtns["unadded"].textContent = "未勾选 (" + unaddedCount + ")";
 
-      var isCustom = (selectedCNModels && selectedCNModels.length > 0);
-      var subHint = isCustom ? ("已自选 " + injectedCount + " 款注入") : ("精选 " + injectedCount + " 款注入 (默认)");
+      var isCustom = Array.isArray(selectedCNModels);
+      var subHint = isCustom ? ("已自选 " + injectedCount + " 款") : ("已勾选精选 " + injectedCount + " 款 (默认)");
       if (statLabel) {
         statLabel.textContent = subHint;
       }
@@ -1632,8 +1657,8 @@
       var fTypes = [
         { key: "all", label: "全部" },
         { key: "curated", label: "精选推荐" },
-        { key: "injected", label: "已入国际端" },
-        { key: "unadded", label: "未入国际端" }
+        { key: "injected", label: "已勾选" },
+        { key: "unadded", label: "未勾选" }
       ];
       fTypes.forEach(function (ft) {
         var btn = el("button", {
@@ -1683,12 +1708,13 @@
           body: JSON.stringify({ action: "reset" })
         }).then(function (res) {
           btnResetCurated.disabled = false;
-          selectedCNModels = res.selected || [];
+          selectedCNModels = Array.isArray(res.selected) ? res.selected : null;
+          cnDesktopSyncPending = false;
           toast("已恢复为默认 6 款精选推荐模型并同步到国际端！", "ok");
           renderUsage();
         }).catch(function (err) {
           btnResetCurated.disabled = false;
-          toast("恢复精选失败：" + err.message, "bad");
+          reportCNSelectionFailure(err, "恢复精选失败");
         });
       });
       batchActions.appendChild(btnResetCurated);
@@ -1709,12 +1735,13 @@
           body: JSON.stringify({ action: "all" })
         }).then(function (res) {
           btnSelectAll.disabled = false;
-          selectedCNModels = res.selected || [];
+          selectedCNModels = Array.isArray(res.selected) ? res.selected : null;
+          cnDesktopSyncPending = false;
           toast("已将全部国内模型全选并同步到国际端！", "ok");
           renderUsage();
         }).catch(function (err) {
           btnSelectAll.disabled = false;
-          toast("全选失败：" + err.message, "bad");
+          reportCNSelectionFailure(err, "全选失败");
         });
       });
       batchActions.appendChild(btnSelectAll);
@@ -1728,10 +1755,12 @@
       });
       btnSyncNow.addEventListener("click", function () {
         btnSyncNow.disabled = true;
-        api("/api/custom-models/sync-cn-to-intl", { method: "POST" })
+        api("/api/client/inject-cn-into-intl", { method: "POST" })
           .then(function (res) {
             btnSyncNow.disabled = false;
+            cnDesktopSyncPending = false;
             toast("同步成功：" + (res.note || "已更新国际端 models.json"), "ok");
+            renderUsage();
           })
           .catch(function (err) {
             btnSyncNow.disabled = false;
@@ -1742,6 +1771,10 @@
 
       batchBar.appendChild(batchActions);
       details.appendChild(batchBar);
+      if (cnDesktopSyncPending) {
+        details.appendChild(el("div", { id: "cn-sync-pending", class: "note warn",
+          text: "勾选已保存，但国际端模型清单尚未同步。下面显示的是勾选状态；修复原因后点「立即同步」。" }));
+      }
     }
 
     list.forEach(function (r) {
@@ -1879,12 +1912,12 @@
         foot.appendChild(capsWrap);
 
         var actBtnHtml = isSel
-          ? '<span class="act-added">' + ICO("check", "ico-sm") + ' 已入国际端</span>' +
+          ? '<span class="act-added">' + ICO("check", "ico-sm") + ' 已勾选</span>' +
             '<span class="act-remove">' + ICO("x", "ico-sm") + ' 移出国际端</span>'
           : ICO("plus", "ico-sm") + ' 加入国际端';
 
         var btnTitle = isSel
-          ? "已加入国际客户端自定义模型（点击移出，重启国际端生效）"
+          ? "此模型已勾选（点击取消）"
           : "点击加入国际客户端自定义模型（通过本地网关反向代理国内后端）";
 
         var actBtn = el("button", {
@@ -1906,15 +1939,17 @@
               body: JSON.stringify({ model: modelItem.id, action: "toggle" })
             }).then(function (res) {
               if (res && res.selected !== undefined) {
-                selectedCNModels = res.selected || [];
+                selectedCNModels = Array.isArray(res.selected) ? res.selected : null;
               }
+              cnDesktopSyncPending = false;
+              if (document.getElementById("cn-sync-pending")) renderUsage();
               var nowIn = isCNModelSelected(modelItem.id);
               buttonEl.disabled = false;
               if (nowIn) {
                 buttonEl.className = "btn-m-action added";
-                buttonEl.innerHTML = '<span class="act-added">' + ICO("check", "ico-sm") + ' 已入国际端</span>' +
+                buttonEl.innerHTML = '<span class="act-added">' + ICO("check", "ico-sm") + ' 已勾选</span>' +
                                      '<span class="act-remove">' + ICO("x", "ico-sm") + ' 移出国际端</span>';
-                buttonEl.title = "已加入国际客户端自定义模型（点击移出，重启国际端生效）";
+                buttonEl.title = "此模型已勾选（点击取消）";
                 cardEl.classList.add("injected");
                 toast("已加入国际客户端：" + (modelItem.name || modelItem.id) + "（重启国际版生效）", "ok");
               } else {
@@ -1928,7 +1963,7 @@
               applyCNFilter();
             }).catch(function (err) {
               buttonEl.disabled = false;
-              toast("操作失败：" + err.message, "bad");
+              reportCNSelectionFailure(err, "操作失败");
             });
           });
         })(r, actBtn, card);
@@ -2206,7 +2241,7 @@
       cnRawModels.forEach(function (m) {
         if (isCNModelSelected(m.id)) cnInjectedCount++;
       });
-      var isCustom = (selectedCNModels && selectedCNModels.length > 0);
+      var isCustom = Array.isArray(selectedCNModels);
       var cnSubTitle = isCustom ? ("已自选 " + cnInjectedCount + " 款入国际端") : ("精选 " + cnInjectedCount + " 款入国际端 (默认)");
       cnCard.appendChild(renderModelDetailsFold("cn", cnRawModels, "国内模型库与反向注入（" + cnRawModels.length + " 个 · " + cnSubTitle + "）"));
     }

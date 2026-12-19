@@ -279,8 +279,14 @@ func (s *Server) handleCCSwitchApply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 重新注入到两端客户端
-	_, syncNote, _ := s.syncInto()
-	_, cnSyncNote, _ := s.syncCNIntoIntl()
+	_, syncNote, syncErr := s.syncInto()
+	_, cnSyncNote, cnSyncErr := s.syncCNIntoIntl()
+	if syncErr != nil {
+		syncNote = "国内端同步未完成：" + syncErr.Error()
+	}
+	if cnSyncErr != nil {
+		cnSyncNote = "国际端同步未完全完成：" + cnSyncErr.Error()
+	}
 
 	cfg, _ := config.Load()
 	views := make([]providerView, 0, len(cfg.Providers))

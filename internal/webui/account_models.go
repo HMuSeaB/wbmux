@@ -1,8 +1,6 @@
 package webui
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -81,6 +79,7 @@ func (s *Server) accountLive(side variant.ID, acc credential.Account, force bool
 	if err != nil {
 		if cached {
 			cp := entry.acc
+			cp.Stale = true
 			cp.Err = "刷新失败，沿用上次缓存：" + err.Error()
 			return &cp, nil
 		}
@@ -144,19 +143,6 @@ func cleanModelList(list []string) []string {
 	return out
 }
 
-// syntheticAccountModel 在拿不到账号实时模型清单时，用勾选的模型 ID 兜底
-// 构造一份最小能力集（同时也避免“本轮无来源”触发整份清单不写）。
-func syntheticAccountModel(id string) usage.LiveModel {
-	return usage.LiveModel{
-		ID:        id,
-		Name:      id,
-		Tools:     true,
-		Images:    true,
-		Ctx:       200000,
-		MaxOutput: 64000,
-	}
-}
-
 // accountSelectedModelCount 统计这些分组最终会被注入多少条模型条目。
 func accountSelectedModelCount(groups []custommodels.AccountModelGroup) int {
 	total := 0
@@ -181,20 +167,20 @@ func accountSelectedModelCount(groups []custommodels.AccountModelGroup) int {
 
 // accountGroupsFromConfig 把配置里勾选的账号模型组装成注入组。
 // 所有账号（含当前主账号与另一侧账号）都可注入到国内主账号桌面端。
-func (s *Server) accountGroupsFromConfig(cfg config.Config) []custommodels.AccountModelGroup {
+func (s *Server) accountGroupsFromConfig(cfg config.Config) ([]custommodels.AccountModelGroup, func(string) bool) {
 	if len(cfg.AccountModelSelections) == 0 {
-		return nil
+		return nil, nil
 	}
-	p := s.probe()
 	lists := map[variant.ID][]credential.Account{}
 	for _, side := range []variant.ID{variant.CN, variant.Intl} {
-		list, err := credential.ListAccounts(p, side)
+		list, err := credential.ListAccounts(nil, side)
 		if err == nil {
 			lists[side] = list
 		}
 	}
 
 	var groups []custommodels.AccountModelGroup
+	unavailable := make(map[string]map[string]bool)
 	for _, side := range []variant.ID{variant.CN, variant.Intl} {
 		for _, acc := range lists[side] {
 			key := accountCacheKey(side, acc.ID)
@@ -204,7 +190,7 @@ func (s *Server) accountGroupsFromConfig(cfg config.Config) []custommodels.Accou
 			}
 			var models []usage.LiveModel
 			live, err := s.accountLive(side, acc, false)
-			if err == nil && live != nil && live.OK && len(live.Models) > 0 {
+			if err == nil && live != nil && live.OK && !live.Stale {
 				for _, m := range live.Models {
 					if strings.TrimSpace(m.ID) == "" || custommodels.IsMediaModel(m.ID) {
 						continue
@@ -212,14 +198,14 @@ func (s *Server) accountGroupsFromConfig(cfg config.Config) []custommodels.Accou
 					models = append(models, m)
 				}
 			}
-			if len(models) == 0 {
-				models = make([]usage.LiveModel, 0, len(selected))
+			if err != nil || live == nil || !live.OK || live.Stale {
+				allowed := map[string]bool{}
 				for _, mid := range selected {
-					if custommodels.IsMediaModel(mid) {
-						continue
+					if !custommodels.IsMediaModel(mid) {
+						allowed[strings.ToLower(mid)] = true
 					}
-					models = append(models, syntheticAccountModel(mid))
 				}
+				unavailable[key] = allowed
 			}
 			name := strings.TrimSpace(acc.Nickname)
 			if name == "" {
@@ -237,7 +223,26 @@ func (s *Server) accountGroupsFromConfig(cfg config.Config) []custommodels.Accou
 			})
 		}
 	}
-	return groups
+	return groups, func(id string) bool {
+		if !strings.HasPrefix(id, custommodels.IDPrefixAccount) {
+			return false
+		}
+		scope, tail, ok := strings.Cut(strings.TrimPrefix(id, custommodels.IDPrefixAccount), "-")
+		if !ok {
+			return false
+		}
+		side := variant.ID(scope)
+		var best string
+		for _, a := range lists[side] {
+			if len(a.ID) > len(best) && strings.HasPrefix(tail, a.ID+"-") {
+				best = a.ID
+			}
+		}
+		if best == "" {
+			return false
+		}
+		return unavailable[accountCacheKey(side, best)][strings.ToLower(strings.TrimSpace(tail[len(best)+1:]))]
+	}
 }
 
 // handleAccountModels 返回账号池每个账号的可用模型与勾选状态。
@@ -368,8 +373,17 @@ func (s *Server) handleAccountModelSelection(w http.ResponseWriter, r *http.Requ
 		Model    string   `json:"model"`
 		Action   string   `json:"action"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+	if err := decodeAccountMutation(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体无法解析")
+		return
+	}
+	if req.Selected == nil && strings.TrimSpace(req.Model) == "" {
+		writeErr(w, http.StatusBadRequest, "请提供 model 或明确的 selected 数组")
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if (req.Selected != nil && (req.Model != "" || action != "")) || (action != "" && action != "toggle" && action != "add" && action != "remove") {
+		writeErr(w, 400, "模型选择参数冲突或操作未知")
 		return
 	}
 	side := variant.ID(strings.ToLower(strings.TrimSpace(req.Side)))
@@ -409,20 +423,24 @@ func (s *Server) handleAccountModelSelection(w http.ResponseWriter, r *http.Requ
 	added, note, syncErr := s.syncInto()
 	// 取消最后一个账号的全部勾选时，若本轮已无其他来源，syncInto 按“无来源不写盘”会跳过；
 	// 这里定向清理旧 wbmux-acct- 条目，避免客户端残留已取消的模型。
-	if len(updated) == 0 && syncErr == nil {
-		s.cleanupAccountEntriesIfNoSelection()
+	if len(updated) == 0 {
+		if err := s.cleanupAccountEntriesIfNoSelection(); err != nil {
+			syncErr = err
+		}
 	}
-	errMsg := ""
 	if syncErr != nil {
-		errMsg = syncErr.Error()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusInternalServerError)
+		writeJSON(w, map[string]any{"ok": false, "saved": true, "key": key, "selected": updated, "error": "勾选已保存，但模型同步未完成：" + syncErr.Error()})
+		return
 	}
 	writeJSON(w, map[string]any{
-		"ok":       true,
+		"ok": true, "saved": true,
 		"key":      key,
 		"selected": updated,
 		"added":    added,
 		"note":     note,
-		"syncErr":  errMsg,
 	})
 }
 
@@ -430,13 +448,17 @@ func (s *Server) handleAccountModelSelection(w http.ResponseWriter, r *http.Requ
 // models.json 里旧的 wbmux-acct- 条目（syncInto 在“本轮无来源不写盘”时会跳过，
 // 不清理就会残留已取消的模型）。必须确认配置里已无任何账号勾选，否则会误删
 // 其他账号已注入的条目。
-func (s *Server) cleanupAccountEntriesIfNoSelection() {
+func (s *Server) cleanupAccountEntriesIfNoSelection() error {
 	cfgNow, err := config.Load()
-	if err != nil || len(cfgNow.AccountModelSelections) != 0 {
-		return
+	if err != nil {
+		return err
+	}
+	if len(cfgNow.AccountModelSelections) != 0 {
+		return nil
 	}
 	path := filepath.Join(s.probe().DataDir(variant.CN), "models.json")
-	_, _ = custommodels.RemoveAccountEntries(path)
+	_, err = custommodels.RemoveAccountEntries(path)
+	return err
 }
 
 // freeTextModelIDs 从实时模型清单里挑出当前限免、非媒体、未锁档位的文本模型。

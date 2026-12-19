@@ -372,12 +372,14 @@ func (m *LoginFlowManager) PollLoginStatus(ctx context.Context, state string) (*
 	if uid == "" {
 		uid = extractUIDFromJWT(accessToken)
 	}
-	if uid == "" {
-		if side == variant.CN {
-			uid = "cn_user"
-		} else {
-			uid = "intl_user"
-		}
+	if strings.TrimSpace(uid) == "" {
+		m.mu.Lock()
+		delete(m.flows, state)
+		m.mu.Unlock()
+		return &FlowPollResult{
+			Status:  "failed",
+			Message: "未能识别该账号的唯一标识（UID 为空），为防止覆盖同档位已有账号，本次凭据未保存",
+		}, nil
 	}
 	if nickname == "" {
 		if side == variant.CN {

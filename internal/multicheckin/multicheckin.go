@@ -9,6 +9,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,10 +63,10 @@ func freshHTTP(deps checkin.Deps) *http.Client {
 }
 
 func resolveSide(s string) variant.ID {
-	if variant.ID(s) == variant.Intl {
-		return variant.Intl
+	if s == "cn" || s == "intl" {
+		return variant.ID(s)
 	}
-	return variant.CN
+	return ""
 }
 
 // ListStatuses 查询账号池中所有账号的签到状态（国内版走签到接口；
@@ -145,7 +146,11 @@ func Claim(p *variant.Probe, deps checkin.Deps, refs []Ref) []ClaimOutcome {
 	var wg sync.WaitGroup
 	for i, ref := range refs {
 		side := resolveSide(ref.Side)
-		out[i] = ClaimOutcome{Side: string(side), ID: ref.ID}
+		out[i] = ClaimOutcome{Side: ref.Side, ID: ref.ID}
+		if side == "" || strings.TrimSpace(ref.ID) == "" {
+			out[i].Error = "invalid side or missing account ID"
+			continue
+		}
 		wg.Add(1)
 		go func(idx int, ref Ref, side variant.ID) {
 			defer wg.Done()

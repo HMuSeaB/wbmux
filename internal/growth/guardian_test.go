@@ -83,46 +83,17 @@ func TestTravelGuardian_Decisions(t *testing.T) {
 
 	guardian := NewTravelGuardian(cfg)
 
-	// 1. 测试 arrived 状态：应当自动 Claim 领奖并自动 Depart 重新出发
-	currentState = "arrived"
-	wait := guardian.checkOnce(context.Background())
-	if wait < 10*time.Millisecond {
-		t.Fatalf("expected wait >= minInterval, got %v", wait)
+	for _, state := range []string{"arrived", "idle", "traveling"} {
+		currentState = state
+		if got := guardian.checkOnce(context.Background()); got < cfg.MinInterval {
+			t.Fatalf("wait %v", got)
+		}
+		if guardian.GetStatus().LastState != state {
+			t.Fatalf("status not observed: %s", state)
+		}
 	}
-
-	if claimCalls.Load() != 1 {
-		t.Errorf("expected 1 claim call, got %d", claimCalls.Load())
-	}
-	if departCalls.Load() != 1 {
-		t.Errorf("expected 1 depart call, got %d", departCalls.Load())
-	}
-
-	st := guardian.GetStatus()
-	if st.TotalHarvests != 1 {
-		t.Errorf("expected TotalHarvests=1, got %d", st.TotalHarvests)
-	}
-	if st.TotalHarvestCredits != 8 {
-		t.Errorf("expected TotalHarvestCredits=8, got %d", st.TotalHarvestCredits)
-	}
-	if len(notes) == 0 {
-		t.Errorf("expected note logged, got 0")
-	}
-
-	// 2. 测试 idle 状态：应当自动 Depart 出发
-	currentState = "idle"
-	guardian.checkOnce(context.Background())
-	if departCalls.Load() != 2 {
-		t.Errorf("expected 2 depart calls after idle, got %d", departCalls.Load())
-	}
-
-	// 3. 测试 traveling 状态：应当休眠且不调用 claim/depart
-	currentState = "traveling"
-	guardian.checkOnce(context.Background())
-	if claimCalls.Load() != 1 {
-		t.Errorf("claim calls should remain 1, got %d", claimCalls.Load())
-	}
-	if departCalls.Load() != 2 {
-		t.Errorf("depart calls should remain 2, got %d", departCalls.Load())
+	if statusCalls.Load() != 3 || claimCalls.Load() != 0 || departCalls.Load() != 0 || guardian.GetStatus().TotalHarvests != 0 {
+		t.Fatalf("status=%d claim=%d depart=%d", statusCalls.Load(), claimCalls.Load(), departCalls.Load())
 	}
 }
 
@@ -273,7 +244,7 @@ func TestTravelGuardian_MultiAccounts(t *testing.T) {
 	if st.AccountCount != 2 || len(st.Accounts) != 2 {
 		t.Fatalf("守护器应记录 2 个账号，得到 %+v", st)
 	}
-	if st.TotalHarvests != 1 || st.TotalHarvestCredits != 8 {
+	if st.TotalHarvests != 0 || st.TotalHarvestCredits != 0 {
 		t.Errorf("聚合收割统计不对：%+v", st)
 	}
 	if st.LastState != "multi" {
@@ -284,103 +255,37 @@ func TestTravelGuardian_MultiAccounts(t *testing.T) {
 		byID[a.ID] = a
 	}
 	ga, gb := byID["acc_ga"], byID["acc_gb"]
-	if ga.Name != "守护甲" || ga.State != "arrived" || ga.Action != "harvest_and_depart" || ga.TotalHarvests != 1 || ga.TotalHarvestCredits != 8 {
+	if ga.Name != "守护甲" || ga.State != "arrived" || ga.Action != "" || ga.TotalHarvests != 0 || ga.TotalHarvestCredits != 0 {
 		t.Errorf("账号甲状态不对：%+v", ga)
 	}
-	if gb.Name != "守护乙" || gb.State != "idle" || gb.Action != "depart" || gb.TotalHarvests != 0 {
+	if gb.Name != "守护乙" || gb.State != "idle" || gb.Action != "" || gb.TotalHarvests != 0 {
 		t.Errorf("账号乙状态不对：%+v", gb)
 	}
 	mu.Lock()
-	if claimTokens["tok-ga"] != 1 || claimTokens["tok-gb"] != 0 {
-		t.Errorf("只应给到站的账号甲收割，统计=%v", claimTokens)
-	}
-	if departTokens["tok-ga"] != 1 || departTokens["tok-gb"] != 1 {
-		t.Errorf("两账号都应被派遣出发，统计=%v", departTokens)
-	}
-	mu.Unlock()
-	noteMu.Lock()
-	noteText := strings.Join(notes, "\n")
-	noteMu.Unlock()
-	if !strings.Contains(noteText, "「守护甲」猫咪旅行归来") || !strings.Contains(noteText, "「守护乙」检测到猫咪闲置") {
-		t.Errorf("日志应标出对应账号名：%s", noteText)
+	defer mu.Unlock()
+	if len(claimTokens) != 0 || len(departTokens) != 0 {
+		t.Fatal("background reward mutation")
 	}
 }
 
-func TestTravelGuardian_MultiAccountsDailySweep(t *testing.T) {
+func TestGuardianDoesNotSweepEvenWithLegacySetting(t *testing.T) {
+	var bad atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/activity/growth/buddy/travel/status":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0, "msg": "OK",
-				"data": map[string]any{
-					"state": "traveling", "buddy_id": 1,
-					"arrive_at":  time.Now().Unix() + 1800,
-					"server_now": time.Now().Unix(),
-				},
-			})
-		case "/v2/activity/growth/tasks":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0, "msg": "ok",
-				"data": map[string]any{"tasks": []map[string]any{}},
-			})
-		case "/v2/billing/meter/compensation-status":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"code": 0, "msg": "ok",
-				"data": map[string]any{"active": false, "claimed": false, "credit_num": 0},
-			})
-		default:
+		if r.URL.Path != "/activity/growth/buddy/travel/status" {
+			bad.Add(1)
 			http.NotFound(w, r)
+			return
 		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"state":"arrived"}}`))
 	}))
 	defer ts.Close()
-
-	var (
-		noteMu sync.Mutex
-		notes  []string
-	)
-	guardian := NewTravelGuardian(GuardianConfig{
-		Endpoint: ts.URL,
-		AccountsGetter: func() []GuardianAccount {
-			return []GuardianAccount{
-				{ID: "acc_ga", Name: "守护甲", Cred: credential.Credential{Token: "tok-ga", UID: "uid-ga"}},
-				{ID: "acc_gb", Name: "守护乙", Cred: credential.Credential{Token: "tok-gb", UID: "uid-gb"}},
-			}
-		},
-		OnNote: func(level, text string) {
-			noteMu.Lock()
-			notes = append(notes, text)
-			noteMu.Unlock()
-		},
-		MinInterval:    10 * time.Millisecond,
-		MaxInterval:    100 * time.Millisecond,
-		AutoDailySweep: true,
-	})
-
-	guardian.checkOnce(context.Background())
-	st := guardian.GetStatus()
-	today := time.Now().Format("2006-01-02")
-	if st.LastDailySweepDate != today {
-		t.Errorf("全部账号都应标记今日已触发扫荡，得到 %q", st.LastDailySweepDate)
-	}
-	for _, a := range st.Accounts {
-		if a.LastDailySweepDate != today {
-			t.Errorf("账号 %s 应独立记录今日扫荡日期：%+v", a.ID, a)
-		}
-	}
-
-	// 等待两个账号的异步每日扫荡完成，日志各带账号名。
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		noteMu.Lock()
-		joined := strings.Join(notes, "\n")
-		noteMu.Unlock()
-		if strings.Contains(joined, "「守护甲」") && strings.Contains(joined, "「守护乙」") && strings.Contains(joined, "每日守护") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("两个账号的每日守护扫荡日志未出现：%s", joined)
-		}
-		time.Sleep(10 * time.Millisecond)
+	g := NewTravelGuardian(GuardianConfig{Endpoint: ts.URL, AutoDailySweep: true, CredGetter: func() (credential.Credential, error) {
+		return credential.Credential{Token: "fixture", UID: "test"}, nil
+	}})
+	g.checkOnce(context.Background())
+	g.checkOnce(context.Background())
+	st := g.GetStatus()
+	if st.LastDailySweepDate != "" || st.TotalHarvests != 0 || bad.Load() != 0 {
+		t.Fatalf("unexpected scheduled work: %+v / %d", st, bad.Load())
 	}
 }

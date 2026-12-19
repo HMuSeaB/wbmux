@@ -169,7 +169,8 @@ type Server struct {
 	// accountLiveFn 覆盖“按账号拉取实时模型清单”（其他账号模型路由用）。
 	accountLiveFn func(variant.ID, credential.Account, bool) (*usage.LiveAccount, error)
 	// freeProbeFn 覆盖“用指定账号凭据测试单个免费模型连通性”。
-	freeProbeFn func(string, variant.ID, credential.Credential, string) usage.FreeModelProbeResult
+	freeProbeFn          func(string, variant.ID, credential.Credential, string) usage.FreeModelProbeResult
+	chatRefreshAccountFn func(context.Context, *http.Client, *variant.Probe, variant.ID, string) (*credential.Account, error)
 	// logPathFn 覆盖"日志文件在哪"。quotalive.go 启动时会从日志尾部恢复
 	// 限流状态（进程重启后内存里那份就没了，而模型可能还被限着）。
 	logPathFn func() string
@@ -319,7 +320,7 @@ func New(opts Options) (*Server, error) {
 				Text:  text,
 			})
 		},
-		AutoDailySweep: true,
+		AutoDailySweep: false,
 	})
 	return srv, nil
 }
@@ -766,7 +767,7 @@ type State struct {
 	// SelectedIntlModels 是用户选中的国际端付费/高级模型 ID 列表。
 	SelectedIntlModels []string `json:"selectedIntlModels,omitempty"`
 	// SelectedCNModels 是用户选中的国内专属模型 ID 列表（反向注入国际版客户端）。
-	SelectedCNModels []string `json:"selectedCNModels,omitempty"`
+	SelectedCNModels []string `json:"selectedCNModels"`
 	// CuratedCNModels 是国内默认精选推荐模型 ID 列表。
 	CuratedCNModels []string `json:"curatedCNModels,omitempty"`
 	// Clients 记录国内端与国际端客户端进程实时运行感知。
@@ -976,24 +977,13 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 // 自定义模型注入与同步（handleInjectCustomModels, handleIntlModelSelection, syncInto, SyncCustomModels）
 // 已解耦迁移至 client_models.go。
 
-// handleProbe 一键测试：两侧各发一条最小消息并对比账单。
-// 逐侧汇报（模型/积分/账单差值），一侧失败不影响另一侧；
-// 消息本身已获用户授权（"让他消耗一点 token 去测试"）。
+// Retain the legacy endpoint without sending either account a chargeable request.
 func (s *Server) handleProbe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
+		writeErr(w, 405, "只接受 POST")
 		return
 	}
-	var results []*usage.ChatProbeResult
-	for _, id := range []variant.ID{variant.CN, variant.Intl} {
-		res := usage.SendChatProbe(s.probe(), id)
-		results = append(results, res)
-		if res.OK && res.Model != "" {
-			// 一键测试成功证明该模型可用，立即清除陈旧限流标记
-			s.observe(res.Model, http.StatusOK, "")
-		}
-	}
-	writeJSON(w, map[string]any{"results": results})
+	writeErr(w, 403, "已停用跨账号计费探针；不会发送测试会话。")
 }
 
 func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {
@@ -1206,14 +1196,11 @@ func (s *Server) handleCredentialImport(w http.ResponseWriter, r *http.Request) 
 		Nickname string `json:"nickname"`
 		Activate *bool  `json:"activate"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+	if err := decodeAccountMutation(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体无法解析")
 		return
 	}
 	targetID := variant.ID(strings.TrimSpace(req.Side))
-	if targetID == "" {
-		targetID = variant.Intl
-	}
 	if targetID != variant.CN && targetID != variant.Intl {
 		writeErr(w, http.StatusBadRequest, "不支持的目标档位")
 		return

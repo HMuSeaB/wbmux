@@ -10,9 +10,6 @@
       showCredentialExportModal("intl");
     });
   }
-  document.getElementById("btn-probe").addEventListener("click", runProbe);
-  var btnProbeFreeAccounts = document.getElementById("btn-probe-free-accounts");
-  if (btnProbeFreeAccounts) btnProbeFreeAccounts.addEventListener("click", runAccountFreeProbe);
   document.getElementById("btn-inject").addEventListener("click", runInject);
   var btnInjectCN = document.getElementById("btn-inject-cn-intl");
   if (btnInjectCN) btnInjectCN.addEventListener("click", runInjectCNToIntl);
@@ -226,56 +223,12 @@
   }
   var btnIntlActiveRefresh = document.getElementById("btn-intl-active-refresh");
   if (btnIntlActiveRefresh) btnIntlActiveRefresh.addEventListener("click", loadIntlActivity);
-  var btnIntlActiveSel = document.getElementById("btn-intl-active-simulate-selected");
-  if (btnIntlActiveSel) {
-    btnIntlActiveSel.addEventListener("click", function () {
-      var refs = collectIntlActiveRefs();
-      if (!refs.length) { toast("请先勾选要模拟活跃的国际账号", "bad"); return; }
-      simulateIntlAccounts({ accounts: refs });
-    });
-  }
-  var btnIntlActiveAll = document.getElementById("btn-intl-active-simulate-all");
-  if (btnIntlActiveAll) {
-    btnIntlActiveAll.addEventListener("click", function () {
-      if (!confirm("为账号池里全部国际账号模拟今日活跃对话？（今日已完成的会自动跳过）")) return;
-      simulateIntlAccounts({ all: true });
-    });
-  }
   var btnIntlActiveAdd = document.getElementById("btn-intl-active-add-account");
   if (btnIntlActiveAdd) {
     btnIntlActiveAdd.addEventListener("click", function () {
       showTokenImportModal("intl", false, function () { loadIntlActivity(); });
     });
   }
-  var chkIntlActiveAll = document.getElementById("chk-intl-active-select-all");
-  if (chkIntlActiveAll) {
-    chkIntlActiveAll.addEventListener("change", function () {
-      var on = !!this.checked;
-      document.querySelectorAll(".intl-active-cb").forEach(function (cb) { cb.checked = on; });
-      syncIntlActiveButtons();
-    });
-  }
-  document.getElementById("chk-checkin-auto").addEventListener("change", function () {
-    var box = document.getElementById("checkin-auto-note");
-    var on = this.checked;
-    api("/api/checkin/auto-toggle", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: on })
-    }).then(function () {
-      toast(on ? "已打开自动签到" : "已关闭自动签到", "ok");
-      if (box) {
-        clear(box);
-        box.appendChild(el("div", { class: "note",
-          text: on ? "下次打开这一页会自动签到。" : "已关闭：这一页不会再自动领，只显示状态。" }));
-      }
-    }).catch(function (e) {
-      toast("保存失败：" + e.message, "bad");
-      // 存失败就把勾还原，别让界面显示一个并不生效的状态。
-      document.getElementById("chk-checkin-auto").checked = !on;
-    });
-  });
-
   // 客户端自动更新开关与自定义路径
   document.getElementById("chk-client-update").addEventListener("change", function () {
     var cb = this;
@@ -404,7 +357,7 @@
   api("/api/state").then(function (st) {
     state = st;
     selectedIntlModels = (st && st.selectedIntlModels) || [];
-    selectedCNModels = (st && st.selectedCNModels) || [];
+    selectedCNModels = st && Array.isArray(st.selectedCNModels) ? st.selectedCNModels : null;
     if (st && Array.isArray(st.curatedCNModels) && st.curatedCNModels.length) {
       curatedCNModels = st.curatedCNModels;
     }
@@ -436,13 +389,7 @@
     // 异步拉取模型连通性雷达快照
     loadModelRadar(true);
 
-    // 每日签到同样在**打开界面时**就跑，不要求用户切到那个 tab。
-    //
-    // 用户的原话："最好放在第一页，这样一打开 wbmux 就签上了，而不是切换到
-    // 那个 tab"。签到的价值全在"顺手"，要求人专门去点一下，多半就断了连签。
-    // 与 loadUsage 的区别：这一条会**改账号状态**（领积分、改连签天数），
-    // 所以只在"该领"时才发写请求（判断在服务端，见 checkin.AutoClaim），
-    // 并且签完要在界面上明说"这次是自动签的"，不能悄悄做。
+    // Startup shows status without claiming rewards.
     loadCheckin(true);
 
     document.getElementById("btn-mig-scan").disabled = !(migFrom && migTo);

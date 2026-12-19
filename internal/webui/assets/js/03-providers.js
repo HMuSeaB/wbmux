@@ -579,6 +579,9 @@
   // 两个容器（#acct-models-body / #ov-acct-models-body）同步渲染。
   var acctModelsData = null;
   var acctModelsBusy = false;
+  var acctDraftOwners = {};
+  var acctReloadPending = false;
+  function drainAcctReload() { if (acctReloadPending) { acctReloadPending = false; setTimeout(function () { loadAccountModels(true); }, 0); } }
   var acctSelections = {};
   var acctSavedSelections = {};
 
@@ -594,12 +597,17 @@
   }
 
   function snapshotAcctSelections(data) {
+    var draft = acctSelections, saved = acctSavedSelections, owners = acctDraftOwners;
+    acctDraftOwners = {};
     acctSelections = {};
     acctSavedSelections = {};
     ((data && data.accounts) || []).forEach(function (a) {
       var key = acctKey(a.side, a.id);
       var sel = (a.selected || []).slice();
-      acctSelections[key] = sel;
+      var newOwner = a.uid || "";
+      acctDraftOwners[key] = newOwner;
+      var sameOwner = owners[key] === newOwner || (!owners[key] && Object.prototype.hasOwnProperty.call(owners, key));
+      acctSelections[key] = sameOwner && acctSelDirty(draft[key], saved[key]) ? draft[key].slice() : sel;
       acctSavedSelections[key] = sel.slice();
     });
   }
@@ -687,7 +695,7 @@
   function loadAccountModels(force) {
     var boxes = acctContainers();
     if (!boxes.length) return;
-    if (acctModelsBusy) return;
+    if (acctModelsBusy) { if (force) acctReloadPending = true; return; }
     acctModelsBusy = true;
     syncAcctInjectButton();
     var noteEl = document.getElementById("acct-models-note");
@@ -705,11 +713,11 @@
         acctModelsData = data || { accounts: [] };
         snapshotAcctSelections(acctModelsData);
         if (noteEl && force) noteEl.textContent = "账号模型清单已刷新";
-        acctModelsBusy = false;
+        acctModelsBusy = false; drainAcctReload();
         renderAccountModels(acctModelsData);
       })
       .catch(function (e) {
-        acctModelsBusy = false;
+        acctModelsBusy = false; drainAcctReload();
         acctContainers().forEach(function (box) {
           clear(box);
           box.appendChild(el("div", { class: "note bad", text: "读取账号模型清单失败：" + e.message }));
@@ -852,7 +860,7 @@
 
     function next(i) {
       if (i >= jobs.length) {
-        acctModelsBusy = false;
+        acctModelsBusy = false; drainAcctReload();
         renderAccountModels(acctModelsData);
         if (errors.length) {
           toast("部分账号注入失败：" + errors.join("；"), "bad");
@@ -877,6 +885,7 @@
         }
         next(i + 1);
       }).catch(function (e) {
+        if (e.data && e.data.saved === true) acctSavedSelections[j.key] = j.selected.slice();
         errors.push(j.name + "：" + e.message);
         next(i + 1);
       });

@@ -91,6 +91,7 @@ type upstreamRoute struct {
 	// AccountSide / AccountID 指定账号路由命中的账号（AccountRoute 为真时有效）。
 	AccountSide variant.ID
 	AccountID   string
+	Rejection   string // reserved but no longer authorized; never use official fallback
 }
 
 // resolveAccountRoute 解析 "wbmux-acct-<side>-<accountID>-<modelID>" 条目。
@@ -130,7 +131,7 @@ func (s *Server) resolveAccountRoute(clientModel string) (upstreamRoute, bool) {
 	}
 
 	match := func(sd variant.ID) (credential.Account, string, bool) {
-		accounts, err := credential.ListAccounts(s.probe(), sd)
+		accounts, err := credential.ListAccounts(nil, sd)
 		if err != nil {
 			return credential.Account{}, "", false
 		}
@@ -156,16 +157,6 @@ func (s *Server) resolveAccountRoute(clientModel string) (upstreamRoute, bool) {
 
 	acc, modelID, found := match(side)
 	if !found {
-		other := variant.Intl
-		if side == variant.Intl {
-			other = variant.CN
-		}
-		if a2, m2, ok2 := match(other); ok2 {
-			acc, modelID, found = a2, m2, true
-			side = other
-		}
-	}
-	if !found {
 		return upstreamRoute{
 			Label:         "账号路由（未找到账号）",
 			Model:         strings.TrimSpace(tail),
@@ -175,6 +166,25 @@ func (s *Server) resolveAccountRoute(clientModel string) (upstreamRoute, bool) {
 		}, true
 	}
 
+	cfg, err := config.Load()
+	permitted := false
+	if err == nil {
+		for _, sel := range cfg.AccountModelSelections[accountCacheKey(side, acc.ID)] {
+			if strings.EqualFold(strings.TrimSpace(sel), modelID) {
+				permitted = true
+				break
+			}
+		}
+	}
+	if !permitted {
+		return upstreamRoute{
+			Label:         "账号路由（该账号未勾选此模型）",
+			Model:         modelID,
+			AccountSide:   side,
+			TargetVariant: side,
+			AccountRoute:  true,
+		}, true
+	}
 	label := "账号路由"
 	if name := strings.TrimSpace(acc.Nickname); name != "" {
 		label += "(" + name + ")"
@@ -195,13 +205,17 @@ func (s *Server) resolveAccountRoute(clientModel string) (upstreamRoute, bool) {
 //
 // 顺序很重要：先剥客户端那层 custom-local: 前缀，再按**最长**的提供方前缀
 // 匹配（否则 p1 会把 p10 的条目吃掉），接着识别国内端前缀 wbmux-cn-，最后才落到内置国际后端。
-// 认不出来的名字一律按内置后端处理——外部工具直连时用的就是官方 id。
+// 保留普通官方 ID 的直连语义；未知的自定义条目不允许落到官方账号。
 func resolveRoute(clientModel string, providers []config.Provider) upstreamRoute {
-	m := clientModel
-	for strings.HasPrefix(m, customLocalPrefix) {
-		m = strings.TrimPrefix(m, customLocalPrefix)
+	m := strings.TrimSpace(clientModel)
+	custom := false
+	for len(m) >= len(customLocalPrefix) && strings.EqualFold(m[:len(customLocalPrefix)], customLocalPrefix) {
+		custom = true
+		m = strings.TrimSpace(m[len(customLocalPrefix):])
 	}
-	m = strings.TrimSpace(m)
+	deny := func() upstreamRoute {
+		return upstreamRoute{Model: m, Label: "自定义模型不可用", Rejection: "该自定义模型未在当前配置中登记或已移除，请重新同步模型；未发送请求。"}
+	}
 
 	// 提供方按前缀长度降序，避免 p1 抢先匹配 p10。
 	sorted := append([]config.Provider(nil), providers...)
@@ -215,9 +229,17 @@ func resolveRoute(clientModel string, providers []config.Provider) upstreamRoute
 		}
 		if strings.HasPrefix(m, p.EntryPrefix()) {
 			model := strings.TrimPrefix(m, p.EntryPrefix())
-			if model == "" {
-				break // 只有前缀没有模型名：当认不出来处理
+			approved := false
+			for _, registered := range p.Models {
+				if model != "" && model == strings.TrimSpace(registered) {
+					approved = true
+					break
+				}
 			}
+			if !approved || p.BaseURL == "" {
+				return deny()
+			}
+
 			return upstreamRoute{
 				Label:    p.Name,
 				Endpoint: ensureChatCompletionsPath(p.BaseURL),
@@ -228,10 +250,20 @@ func resolveRoute(clientModel string, providers []config.Provider) upstreamRoute
 		}
 	}
 
+	if strings.HasPrefix(strings.ToLower(m), config.ProviderIDPrefix) {
+		return deny()
+	}
+	if custom && !strings.HasPrefix(m, custommodels.IDPrefix) && !strings.HasPrefix(m, custommodels.IDPrefixCN) && !strings.HasPrefix(m, custommodels.IDPrefixAccount) {
+		return deny()
+	}
+
 	// 优先识别国内端前缀 wbmux-cn-
 	if strings.HasPrefix(m, custommodels.IDPrefixCN) {
 		model := strings.TrimPrefix(m, custommodels.IDPrefixCN)
 		model = strings.TrimSpace(model)
+		if strings.HasPrefix(strings.ToLower(model), config.ProviderIDPrefix) {
+			return deny()
+		}
 		if model != "" {
 			if strings.EqualFold(model, "hy4") || strings.EqualFold(model, "hy4free") {
 				return upstreamRoute{
@@ -246,9 +278,13 @@ func resolveRoute(clientModel string, providers []config.Provider) upstreamRoute
 				TargetVariant: variant.CN,
 			}
 		}
+		return deny()
 	}
 
 	normalized := normalizeModelName(m)
+	if strings.HasPrefix(strings.ToLower(normalized), config.ProviderIDPrefix) {
+		return deny()
+	}
 	if isAutoFreeAlias(normalized) {
 		fastest, _ := modelradar.Default().FastestFreeModel("deepseek-chat")
 		return upstreamRoute{
@@ -346,7 +382,8 @@ func ensureChatCompletionsPath(baseURL string) string {
 // upstreamRequest 是改写后的转发请求。
 type upstreamRequest struct {
 	// Body 是发往上游的请求体。
-	Body map[string]any
+	Body        map[string]any
+	ClientModel string // retain origin markers for authorization, before normalization
 	// Model 是还原后的官方模型名（日志与错误信息用）。
 	Model string
 	// ClientStream 记录调用方原本要不要流式，决定我们是边收边转还是聚合。
@@ -382,6 +419,7 @@ func buildUpstreamBody(raw []byte) (upstreamRequest, error) {
 	}
 
 	name, _ := body["model"].(string)
+	out.ClientModel = strings.TrimSpace(name)
 	out.Model = normalizeModelName(name)
 	if out.Model == "" {
 		return out, fmt.Errorf("缺少 model")
@@ -697,11 +735,15 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	// 路由：客户端发来的 model 决定这次转给谁——内置国际后端，还是
 	// 用户自备的 OpenAI 兼容端点（BYOK 卡片）。两者共用后面整条转发路径，
 	// 差别只有端点、凭据头与模型名。
-	route := resolveRoute(up.Model, s.providers())
+	route := resolveRoute(up.ClientModel, s.providers())
 	// 其他账号模型路由条目（wbmux-acct-<side>-<accountID>-<modelID>）：
 	// 需要读账号池做最长前缀匹配，单独解析后覆盖默认路由。
-	if ar, ok := s.resolveAccountRoute(up.Model); ok {
+	if ar, ok := s.resolveAccountRoute(up.ClientModel); ok {
 		route = ar
+	}
+	if route.Rejection != "" {
+		writeOpenAIError(w, http.StatusNotFound, route.Rejection)
+		return
 	}
 	up.Body["model"] = route.Model
 
@@ -740,10 +782,15 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
 				return
 			}
-			// 若 AccessToken 即将过期（2 分钟内）且配有 RefreshToken，先无感刷新。
-			// 刷新失败不阻塞：旧 Token 可能仍然有效，真 401 时管道还会再刷新重试一次。
+			nowMs := time.Now().UnixMilli()
 			if fresh, _, eerr := credential.EnsureFreshAccount(r.Context(), probeHTTPClient(), s.probe(), route.AccountSide, route.AccountID, 2*time.Minute); eerr == nil {
 				acc = &fresh
+			} else if acc.ExpiresAt > 0 && acc.ExpiresAt <= nowMs {
+				msg := "账号路由失败：账号凭据已过期且自动刷新失败：" + compactError(eerr.Error())
+				s.note(ProxyLogEntry{Level: "bad", Model: route.Model, Tools: up.Tools,
+					Text: "拒绝请求：" + msg})
+				writeOpenAIError(w, http.StatusServiceUnavailable, msg)
+				return
 			}
 			cred := credential.CredentialOfAccount(*acc)
 			if strings.TrimSpace(cred.Token) == "" {

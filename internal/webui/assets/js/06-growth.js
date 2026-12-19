@@ -848,20 +848,13 @@
     if (guardianBadge) {
       if (gData && gData.running) {
         guardianBadge.style.display = "inline-block";
-        var tooltip = "后台全天候守护运行中：\n- 自动收割猫猫旅行积分并重新派遣\n- 每日首次登录自动静默扫荡日常任务";
-        if (gData.totalHarvests > 0) {
-          tooltip += "\n- 累计已自动收割 " + gData.totalHarvests + " 次 (+" + gData.totalHarvestCredits + " 积分)";
-        }
+        var tooltip = "后台只读巡检，不自动派遣、领奖或扫荡。";
         if (gData.nextCheckAt) {
           var nextT = new Date(gData.nextCheckAt);
           tooltip += "\n- 下次自适应巡检预计：" + nextT.toLocaleTimeString();
         }
         guardianBadge.title = tooltip;
-        if (gData.totalHarvestCredits > 0) {
-          guardianBadge.textContent = "🟢 自动守护中 (+" + gData.totalHarvestCredits + "分)";
-        } else {
-          guardianBadge.textContent = "🟢 后台自动守护中";
-        }
+        guardianBadge.textContent = "后台状态巡检中";
       } else {
         guardianBadge.style.display = "none";
       }

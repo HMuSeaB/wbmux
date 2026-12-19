@@ -2,10 +2,8 @@ package webui
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -79,15 +77,12 @@ func (s *Server) domesticCredForRequest(w http.ResponseWriter, r *http.Request, 
 	return cred, true
 }
 
-// decodeOptionalAccountID 从可选 JSON 请求体里读取 id（空体或 EOF 视为未指定）。
-func decodeOptionalAccountID(r *http.Request) (string, error) {
-	if r.Body == nil {
-		return "", nil
-	}
+// decodeOptionalAccountID 从可选 JSON 请求体里读取 id（完全空体视为未指定；但拒绝 null、未知字段与尾部垃圾数据）。
+func decodeOptionalAccountID(w http.ResponseWriter, r *http.Request) (string, error) {
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil && err != io.EOF {
+	if err := decodeOptionalMutationBody(w, r, &req); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(req.ID), nil
@@ -256,32 +251,30 @@ type domesticBatchRequest struct {
 
 // resolveDomesticBatchAccounts 根据请求解析要操作的国内账号列表。
 func (s *Server) resolveDomesticBatchAccounts(p *variant.Probe, req domesticBatchRequest) ([]credential.Account, error) {
+	selectorCount := 0
+	if req.All {
+		selectorCount++
+	}
+	if len(req.Accounts) > 0 {
+		selectorCount++
+	}
+	if strings.TrimSpace(req.ID) != "" {
+		selectorCount++
+	}
+	if selectorCount != 1 {
+		return nil, errors.New("必须且只能指定 all、accounts 或 id 其中之一")
+	}
+
 	accounts, err := credential.ListAccounts(p, variant.CN)
 	if err != nil {
 		return nil, fmt.Errorf("读取国内版账号池失败：%w", err)
 	}
 	if len(accounts) == 0 {
-		// 兼容未迁移的空账号库：把当前活跃凭据当成一个虚拟默认账号。
-		if cred, derr := s.domesticCred(p); derr == nil && strings.TrimSpace(cred.Token) != "" {
-			return []credential.Account{{
-				ID:        "default",
-				Side:      string(variant.CN),
-				UID:       cred.UID,
-				Nickname:  nonEmpty(cred.Nickname, "当前账号"),
-				Token:     cred.Token,
-				Active:    true,
-				Domain:    cred.Domain,
-				ExpiresAt: cred.ExpiresAtMs,
-			}}, nil
-		}
 		return nil, errors.New("账号池里还没有国内版账号，请先添加国内账号")
 	}
-	byID := make(map[string]credential.Account, len(accounts)*2)
+	byID := make(map[string]credential.Account, len(accounts))
 	for _, acc := range accounts {
 		byID[acc.ID] = acc
-		if acc.UID != "" {
-			byID[acc.UID] = acc
-		}
 	}
 	var jobs []credential.Account
 	seen := make(map[string]bool)
@@ -301,10 +294,10 @@ func (s *Server) resolveDomesticBatchAccounts(p *variant.Probe, req domesticBatc
 		for _, ref := range req.Accounts {
 			id := strings.TrimSpace(ref.ID)
 			if id == "" {
-				continue
+				return nil, errors.New("缺少国内账号 ID")
 			}
-			if side := strings.ToLower(strings.TrimSpace(ref.Side)); side != "" && side != string(variant.CN) {
-				continue
+			if ref.Side != string(variant.CN) {
+				return nil, errors.New("国内版成长接口仅支持 side=cn")
 			}
 			acc, ok := byID[id]
 			if !ok {
@@ -318,17 +311,6 @@ func (s *Server) resolveDomesticBatchAccounts(p *variant.Probe, req domesticBatc
 			return nil, fmt.Errorf("找不到国内账号：%s", strings.TrimSpace(req.ID))
 		}
 		add(acc)
-	default:
-		// 未指定时默认当前主账号。
-		for _, acc := range accounts {
-			if acc.Active {
-				add(acc)
-				break
-			}
-		}
-		if len(jobs) == 0 {
-			add(accounts[0])
-		}
 	}
 	if len(jobs) == 0 {
 		return nil, errors.New("没有可操作的国内账号")
@@ -459,12 +441,11 @@ func (s *Server) handleGrowthDomesticAccountsBatch(w http.ResponseWriter, r *htt
 		return
 	}
 	var req domesticBatchRequest
-	if r.Body != nil {
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&req); err != nil && err != io.EOF {
-			writeErr(w, http.StatusBadRequest, "请求体无法解析")
-			return
-		}
+	if err := decodeMutationBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体格式无效")
+		return
 	}
+
 	p := s.probe()
 	jobs, err := s.resolveDomesticBatchAccounts(p, req)
 	if err != nil {

@@ -1,13 +1,14 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/growth"
@@ -96,8 +97,16 @@ func (s *Server) handleGrowthRedeem(w http.ResponseWriter, r *http.Request) {
 		ID   string `json:"id"`
 		Side string `json:"side"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Tier == "" {
+	if err := decodeMutationBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体格式无效")
+		return
+	}
+	if strings.TrimSpace(req.Tier) == "" {
 		writeErr(w, http.StatusBadRequest, "请求缺少 tier 参数")
+		return
+	}
+	if req.Side != "" && req.Side != string(variant.Intl) {
+		writeErr(w, http.StatusBadRequest, "国际端里程碑兑换仅支持 side=intl")
 		return
 	}
 
@@ -155,90 +164,20 @@ func (s *Server) handleGrowthIntlSimulateActive(w http.ResponseWriter, r *http.R
 	var req struct {
 		Model string `json:"model"`
 	}
-	if r.ContentLength > 0 {
-		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req)
-	}
-
-	res, err := s.AutoSimulateIntlActive(req.Model)
-	if err == nil {
-		// 手动和自动都记同一份，面板据此显示"今日已模拟"。
-		now := time.Now()
-		usage.MarkIntlSimDay(now.Format("2006-01-02"))
-		// AutoSimulateIntlActive 返回 any（定时任务那边不关心具体类型），
-		// 这里断言回 *growth.SimulateResult 落盘一份摘要。
-		if r, ok := res.(*growth.SimulateResult); ok {
-			usage.SaveIntlSimRecord(usage.IntlSimRecord{
-				At:         now.Format("2006-01-02 15:04:05"),
-				Model:      r.Model,
-				DurationMs: r.DurationMs,
-				TTFTMs:     r.TTFTMs,
-				Reply:      r.Reply,
-				ReportNote: r.ReportMessage,
-				CreditNote: r.NextDayRewardNote,
-			})
-		}
-	}
-	if err != nil {
-		if errors.Is(err, ErrNoIntlCred) {
-			writeErr(w, http.StatusNotFound, "未配置国际版账号凭证，请先登录国际版账号")
-			return
-		}
-		s.note(ProxyLogEntry{Level: "bad", Text: "国际版模拟活跃对话失败: " + err.Error()})
-		writeErr(w, http.StatusBadGateway, "模拟活跃对话失败: "+err.Error())
+	if err := decodeOptionalMutationBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体格式无效")
 		return
 	}
 
-	writeJSON(w, res)
+	writeErr(w, http.StatusForbidden, errSimulationDisabled.Error())
 }
 
-// errNoIntlCred 表示国际侧没有可用凭证——定时任务遇到它要安静跳过。
+var errSimulationDisabled = errors.New("模拟活跃已停用；不会发起会话、上报或扣费。")
 var ErrNoIntlCred = errors.New("未配置国际版账号凭证")
 
-// AutoSimulateIntlActive 触发一次国际端模拟活跃对话，返回官方响应。
-//
-// HTTP 接口和每日定时任务共用这一份逻辑：定时任务没有 http.Request，
-// 也要能安静失败（没配账号、没限免模型都不该打扰用户）。
-func (s *Server) AutoSimulateIntlActive(model string) (any, error) {
-	p := s.probe()
-	c, err := s.intlCred(p)
-	if err != nil || c.Token == "" {
-		return nil, ErrNoIntlCred
-	}
+// Compatible with older callers, without reading credentials or opening a conversation.
+func (s *Server) AutoSimulateIntlActive(model string) (any, error) { return nil, errSimulationDisabled }
 
-	// 候选模型：优先用户指定，其次官方限免（FreeNow / 0 积分），跳过图像视频。
-	var candidates []string
-	if model != "" {
-		candidates = append(candidates, model)
-	}
-	if live := usage.LiveAccounts(p)[string(variant.Intl)]; live != nil && live.OK {
-		for _, m := range live.Models {
-			if !m.Locked && (m.FreeNow || m.Rate == 0) {
-				idLower := strings.ToLower(m.ID)
-				if !strings.Contains(idLower, "image") && !strings.Contains(idLower, "video") {
-					candidates = append(candidates, m.ID)
-				}
-			}
-		}
-	}
-	if len(candidates) == 0 {
-		return nil, errors.New("当前没有限免模型可用")
-	}
-
-	client := growth.NewClient(s.upstreamBase())
-	res, err := client.SimulateIntlActive(credential.Credential{Token: c.Token, UID: c.UID}, candidates...)
-	if err != nil {
-		return nil, err
-	}
-	usage.InvalidateLiveCache(variant.Intl)
-	s.note(ProxyLogEntry{
-		Level: "info",
-		Model: res.Model,
-		Text:  fmt.Sprintf("已成功模拟国际端今日活跃对话 (模型: %s, 耗时 %dms, 首字 %dms) · 次日跑批自动发放 +30 积分", res.Model, res.DurationMs, res.TTFTMs),
-	})
-	return res, nil
-}
-
-// DomesticTasksResponse 国内端成长计划全量任务与收益响应。
 type DomesticTasksResponse struct {
 	Tasks              []growth.GrowthTask        `json:"tasks"`
 	Items              []growth.GrowthTask        `json:"items"`
@@ -352,7 +291,7 @@ func (s *Server) handleGrowthDomesticRun(w http.ResponseWriter, r *http.Request)
 		TaskCodeCamel string `json:"taskCode"`
 		ID            string `json:"id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeMutationBody(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求解析失败")
 		return
 	}
@@ -404,7 +343,7 @@ func (s *Server) handleGrowthDomesticClaim(w http.ResponseWriter, r *http.Reques
 		TaskCodeCamel string `json:"taskCode"`
 		ID            string `json:"id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeMutationBody(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求解析失败")
 		return
 	}
@@ -458,7 +397,7 @@ func (s *Server) handleGrowthDomesticClaimAll(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	id, perr := decodeOptionalAccountID(r)
+	id, perr := decodeOptionalAccountID(w, r)
 	if perr != nil {
 		writeErr(w, http.StatusBadRequest, "请求体无法解析")
 		return
@@ -494,7 +433,7 @@ func (s *Server) handleGrowthDomesticSweep(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	id, perr := decodeOptionalAccountID(r)
+	id, perr := decodeOptionalAccountID(w, r)
 	if perr != nil {
 		writeErr(w, http.StatusBadRequest, "请求体无法解析")
 		return
@@ -530,7 +469,7 @@ func (s *Server) handleGrowthDomesticCompensationClaim(w http.ResponseWriter, r 
 		return
 	}
 
-	id, perr := decodeOptionalAccountID(r)
+	id, perr := decodeOptionalAccountID(w, r)
 	if perr != nil {
 		writeErr(w, http.StatusBadRequest, "请求体无法解析")
 		return
@@ -590,6 +529,59 @@ func (s *Server) handleGrowthDomesticBuddy(w http.ResponseWriter, r *http.Reques
 }
 
 // handleGrowthDomesticBuddyOpen 开启指定数量的能量盲盒。
+// decodeMutationBody 严格解析必须为 JSON 对象的写操作请求体：拒绝空体、null、未知字段及尾部垃圾数据，
+// 防止解码异常或拼错字段名时静默回退到当前主账号执行。
+func decodeMutationBody(w http.ResponseWriter, r *http.Request, out any) error {
+	if r.Body == nil {
+		return errors.New("缺少请求体")
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
+	if err != nil {
+		return err
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return errors.New("请求体必须是 JSON 对象")
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(out); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("请求体包含多余尾部数据")
+	}
+	return nil
+}
+
+// decodeOptionalMutationBody 允许兼容旧调用的完全空请求体，但只要携带了任何非空白字符，
+// 就严格按 decodeMutationBody 校验（拒绝 null、非对象、未知字段及尾部垃圾数据）。
+func decodeOptionalMutationBody(w http.ResponseWriter, r *http.Request, out any) error {
+	if r.Body == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
+	if err != nil {
+		return err
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return nil
+	}
+	if raw[0] != '{' {
+		return errors.New("请求体必须是 JSON 对象")
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(out); err != nil {
+		return err
+	}
+	if d.Decode(new(any)) != io.EOF {
+		return errors.New("请求体包含多余尾部数据")
+	}
+	return nil
+}
+
 func (s *Server) handleGrowthDomesticBuddyOpen(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
@@ -600,9 +592,13 @@ func (s *Server) handleGrowthDomesticBuddyOpen(w http.ResponseWriter, r *http.Re
 		Count int    `json:"count"`
 		ID    string `json:"id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeMutationBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体格式无效")
+		return
+	}
 	if req.Count <= 0 {
-		req.Count = 1
+		writeErr(w, http.StatusBadRequest, "开启盲盒数量必须大于 0")
+		return
 	}
 	p := s.probe()
 	cred, ok := s.domesticCredForRequest(w, r, p, req.ID)
@@ -647,9 +643,13 @@ func (s *Server) handleGrowthDomesticBuddyTravel(w http.ResponseWriter, r *http.
 		LocationID int    `json:"location_id"`
 		ID         string `json:"id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	if req.Action == "" {
-		req.Action = "auto"
+	if err := decodeMutationBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体格式无效")
+		return
+	}
+	if req.Action != "auto" && req.Action != "depart" && req.Action != "claim" {
+		writeErr(w, http.StatusBadRequest, "不支持的旅行动作（仅允许 auto / depart / claim）")
+		return
 	}
 
 	p := s.probe()

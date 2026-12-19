@@ -19,9 +19,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/HMuSeaB/wbmux/internal/safefile"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/HMuSeaB/wbmux/internal/config"
 	"github.com/HMuSeaB/wbmux/internal/models"
@@ -140,15 +142,26 @@ func Sync(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, provid
 	if len(selectedIntl) > 0 {
 		selectedList = selectedIntl[0]
 	}
-	return syncCore(modelsJSONPath, chatURL, apiKey, intl, providers, selectedList, nil)
+	return syncCore(modelsJSONPath, chatURL, apiKey, intl, providers, selectedList, nil, false, nil)
 }
 
 // SyncWithAccounts 在 Sync 的基础上，把"其他账号勾选的模型"也注入主桌面端清单。
 func SyncWithAccounts(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, providers []config.Provider, selectedIntl []string, accountGroups []AccountModelGroup) (int, error) {
-	return syncCore(modelsJSONPath, chatURL, apiKey, intl, providers, selectedIntl, accountGroups)
+	return syncCore(modelsJSONPath, chatURL, apiKey, intl, providers, selectedIntl, accountGroups, false, nil)
 }
 
-func syncCore(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, providers []config.Provider, selectedList []string, accountGroups []AccountModelGroup) (int, error) {
+// ReconcileSelected renders available sources and preserves only explicitly
+// authorized prior entries whose metadata is temporarily unavailable. Unavailable
+// entries are not synthesized. Selection removals work even with no live sources.
+func ReconcileSelected(path, chatURL, apiKey string, intl []usage.LiveModel, providers []config.Provider, requestedIntl []string, groups []AccountModelGroup, keepUnavailable func(string) bool) (int, error) {
+	return syncCore(path, chatURL, apiKey, intl, providers, requestedIntl, groups, true, keepUnavailable)
+}
+
+var modelsFileMu sync.Mutex
+
+func syncCore(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, providers []config.Provider, selectedList []string, accountGroups []AccountModelGroup, reconcile bool, keepUnavailable func(string) bool) (int, error) {
+	modelsFileMu.Lock()
+	defer modelsFileMu.Unlock()
 	// 目录不存在时**不**替客户端创建：凭空生成一个空的 ~/.workbuddy 会让
 	// 客户端自己以为"这是已有档位"，而里面没有登录态。宁可明确报错，
 	// 让人先启动一次客户端——顺带把操作系统那句"找不到路径"翻译成人话。
@@ -167,40 +180,56 @@ func syncCore(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, pr
 
 	// 先算清"这一轮到底有没有东西可注入"，再决定碰不碰文件。
 	// 只要有一个来源可用，就该照常剥旧重加（用户删了卡片、模型下线都要立刻反映）。
-	if !hasAnythingToInject(intl, providers, selectedSet, accountGroups) {
+	injectable := hasAnythingToInject(intl, providers, selectedSet, accountGroups)
+	if !reconcile && !injectable {
 		return 0, nil
 	}
 
 	// 读旧清单。两种格式都认（新版对象 / 旧版裸数组）——见 parseModelsJSON。
 	//
-	// 读不出清单时（空文件、`null`、乱码）留一份原文 `.wbmux-corrupt` 供事后
-	// 查看，然后当作"没有旧清单"继续：注入照做，用户条目由客户端自己的
-	// 那份文件兜着。
+	// A corrupt document is never interpreted as an empty manifest.
 	var list []map[string]any
 	var rawOld []byte
 	if raw, err := os.ReadFile(modelsJSONPath); err == nil {
 		rawOld = raw
-		list, _ = parseModelsJSON(raw)
+		var ok bool
+		list, ok = parseModelsJSON(raw)
+		if !ok {
+			return 0, fmt.Errorf("invalid model manifest: %s; original left intact", modelsJSONPath)
+		}
 	} else if !os.IsNotExist(err) {
 		// 权限、IO 之类的真错误：报出去，别猜。
 		return 0, err
 	}
-	if list == nil && len(rawOld) > 0 {
-		// 原文留档，不参与重建——用户自己的条目因此不丢。
-		_ = os.WriteFile(modelsJSONPath+".wbmux-corrupt", rawOld, 0o644)
-	}
 
-	// 剥旧 + 保留用户条目
 	var kept []map[string]any
+	changed := injectable
+	preserved := map[string]bool{}
 	for _, m := range list {
 		id, _ := m["id"].(string)
-		if isOwned(id) {
+		// Reverse (CN) entries are not managed by this reconciliation.
+		if !isOwned(id) || (reconcile && strings.HasPrefix(id, IDPrefixCN)) {
+			kept = append(kept, m)
 			continue
 		}
-		kept = append(kept, m)
+		if keepUnavailable != nil && keepUnavailable(id) && !preserved[id] {
+			preserved[id] = true
+			// Keep stale display metadata, but always use this server's local
+			// address and token, not values read from an old manifest.
+			if m["url"] != chatURL || m["apiKey"] != apiKey {
+				m["url"] = chatURL
+				m["apiKey"] = apiKey
+				changed = true
+			}
+			kept = append(kept, m)
+			continue
+		}
+		changed = true
+	}
+	if !changed {
+		return 0, nil
 	}
 
-	// 注入国际模型：限时免费模型自动注入；自选付费模型（在 selectedSet 中）同时注入。
 	added := 0
 	injectedIDs := make(map[string]bool)
 
@@ -401,7 +430,7 @@ func syncCore(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, pr
 		// 而空数组是明确的"没有自定义模型"。
 		doc.Models = []map[string]any{}
 	}
-	out, err := json.MarshalIndent(doc, "", "  ")
+	out, err := marshalModelsUpdate(rawOld, doc.Models)
 	if err != nil {
 		return 0, err
 	}
@@ -417,20 +446,12 @@ func syncCore(modelsJSONPath, chatURL, apiKey string, intl []usage.LiveModel, pr
 	}
 
 	// 写前备份：把**当前磁盘上的**原文件留一份（不是即将写入的 out）。
-	if raw, err := os.ReadFile(modelsJSONPath); err == nil {
-		_ = os.WriteFile(modelsJSONPath+".wbmux-bak", raw, 0o644)
-	}
 
 	// 原子写：先写同目录临时文件，再 rename 覆盖。
 	// 直接把 out 写进 models.json 的话，写到一半崩溃/断电会留下半截 JSON，
 	// 客户端读不动就等于自定义模型全丢。tmp+rename 保证"要么旧的、要么新的"。
 	// （本项目 config.Save、instance.Claim 都是这个模式，这里跟上。）
-	tmp := modelsJSONPath + ".wbmux-tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return 0, err
-	}
-	if err := os.Rename(tmp, modelsJSONPath); err != nil {
-		_ = os.Remove(tmp)
+	if err := safefile.Replace(modelsJSONPath, rawOld, out, ".wbmux-bak"); err != nil {
 		return 0, err
 	}
 	return added, nil
@@ -549,13 +570,48 @@ func displayName(m usage.LiveModel) string {
 	return m.ID
 }
 
-// RemoveAccountEntries 只清理 wbmux-acct- 前缀的账号路由注入条目，
-// 其他来源与用户自己的条目原样保留。
+// RemovePrefixes 定向清理指定前缀的 wbmux 注入条目，其他来源与用户自有条目原样保留。
 //
-// 取消勾选某个账号的全部模型时，本轮可能已没有任何其他可注入来源；
-// SyncWithAccounts 按"无来源不写盘"原则会保留旧文件，这里补一次定向清理，
-// 保证取消勾选后客户端模型选择器里不会残留旧条目。
-func RemoveAccountEntries(modelsJSONPath string) (int, error) {
+// 用于区分「用户明确清空了某类来源」与「某类来源因网络/凭据暂时不可用」：
+// 当本轮整体无可注入条目而 Sync 按安全规则跳过整表覆写时，调用方可仅传入
+// 用户配置中明确为空的来源前缀，精准移除对应残留条目而不误伤暂时离线的来源。
+func RemovePrefixes(modelsJSONPath string, prefixes ...string) (int, error) {
+	if len(prefixes) == 0 {
+		return 0, nil
+	}
+	matches := func(id string) bool {
+		for _, p := range prefixes {
+			if p != "" && strings.HasPrefix(id, p) {
+				return true
+			}
+		}
+		return false
+	}
+	return removeMatchingModels(modelsJSONPath, matches)
+}
+
+// RemoveForAccount uses the same longest-account-ID rule as account routing.
+// An account named "a-b" must survive deletion of "a".
+func RemoveForAccount(path, side, id string, remainingIDs []string) (int, error) {
+	if id == "" || (side != "intl" && side != "cn") {
+		return 0, fmt.Errorf("invalid account scope")
+	}
+	prefix := AccountEntryID(side, id, "")
+	return removeMatchingModels(path, func(entry string) bool {
+		if !strings.HasPrefix(entry, prefix) {
+			return false
+		}
+		for _, other := range remainingIDs {
+			if len(other) > len(id) && strings.HasPrefix(entry, AccountEntryID(side, other, "")) {
+				return false
+			}
+		}
+		return true
+	})
+}
+func removeMatchingModels(modelsJSONPath string, matches func(string) bool) (int, error) {
+	modelsFileMu.Lock()
+	defer modelsFileMu.Unlock()
 	raw, err := os.ReadFile(modelsJSONPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -565,13 +621,13 @@ func RemoveAccountEntries(modelsJSONPath string) (int, error) {
 	}
 	list, ok := parseModelsJSON(raw)
 	if !ok {
-		return 0, fmt.Errorf("清单无法解析，未做改动")
+		return 0, fmt.Errorf("清单无法解析，未做改动：%s", modelsJSONPath)
 	}
 	var kept []map[string]any
 	removed := 0
 	for _, m := range list {
 		id, _ := m["id"].(string)
-		if strings.HasPrefix(id, IDPrefixAccount) {
+		if matches(id) {
 			removed++
 			continue
 		}
@@ -583,26 +639,26 @@ func RemoveAccountEntries(modelsJSONPath string) (int, error) {
 	if kept == nil {
 		kept = []map[string]any{}
 	}
-	out, err := json.MarshalIndent(modelsDoc{Models: kept}, "", "  ")
+	out, err := marshalModelsUpdate(raw, kept)
 	if err != nil {
 		return 0, err
 	}
-	if old, err := os.ReadFile(modelsJSONPath); err == nil {
-		_ = os.WriteFile(modelsJSONPath+".wbmux-bak", old, 0o644)
-	}
-	tmp := modelsJSONPath + ".wbmux-tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return 0, err
-	}
-	if err := os.Rename(tmp, modelsJSONPath); err != nil {
-		_ = os.Remove(tmp)
+	if err := safefile.Replace(modelsJSONPath, raw, out, ".wbmux-bak"); err != nil {
 		return 0, err
 	}
 	return removed, nil
 }
 
+// RemoveAccountEntries 只清理 wbmux-acct- 前缀的账号路由注入条目，
+// 其他来源与用户自己的条目原样保留。
+func RemoveAccountEntries(modelsJSONPath string) (int, error) {
+	return RemovePrefixes(modelsJSONPath, IDPrefixAccount)
+}
+
 // Remove 移除全部注入条目（回滚用），返回删除的条目数。
 func Remove(modelsJSONPath string) (int, error) {
+	modelsFileMu.Lock()
+	defer modelsFileMu.Unlock()
 	raw, err := os.ReadFile(modelsJSONPath)
 	if err != nil {
 		return 0, err
@@ -628,17 +684,12 @@ func Remove(modelsJSONPath string) (int, error) {
 	if kept == nil {
 		kept = []map[string]any{}
 	}
-	out, err := json.MarshalIndent(modelsDoc{Models: kept}, "", "  ")
+	out, err := marshalModelsUpdate(raw, kept)
 	if err != nil {
 		return 0, err
 	}
 	// 与 Sync 同样的原子写：半截文件会让客户端丢整个清单。
-	tmp := modelsJSONPath + ".wbmux-tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return 0, err
-	}
-	if err := os.Rename(tmp, modelsJSONPath); err != nil {
-		_ = os.Remove(tmp)
+	if err := safefile.Replace(modelsJSONPath, raw, out, ".wbmux-bak"); err != nil {
 		return 0, err
 	}
 	return removed, nil
@@ -655,6 +706,22 @@ func Remove(modelsJSONPath string) (int, error) {
 //
 // `null` 是个陷阱：它能 Unmarshal 成 nil 切片**且不报错**，所以判据不能只
 // 看 err，得先看首字节。
+func marshalModelsUpdate(previous []byte, models []map[string]any) ([]byte, error) {
+	fields := map[string]json.RawMessage{}
+	trim := bytes.TrimSpace(previous)
+	if len(trim) > 0 && trim[0] == '{' {
+		if err := json.Unmarshal(previous, &fields); err != nil {
+			return nil, err
+		}
+	}
+	data, err := json.Marshal(models)
+	if err != nil {
+		return nil, err
+	}
+	fields["models"] = data
+	return json.MarshalIndent(fields, "", "  ")
+}
+
 func parseModelsJSON(raw []byte) ([]map[string]any, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -779,6 +846,18 @@ func buildContextWindowDoc(maxInputTokens int) map[string]any {
 //   - 注入严格 2~3 档整千阶梯 contextWindow 与 maxInputTokens、maxOutputTokens
 //   - 写前备份、原子写盘与结构校验
 func SyncCNIntoIntl(modelsJSONPath, chatURL, apiKey string, cnModels []usage.LiveModel, providers []config.Provider, selectedCNModels []string) (int, error) {
+	return syncCNManifest(modelsJSONPath, chatURL, apiKey, cnModels, providers, selectedCNModels, false, false)
+}
+
+// ReconcileCNAndProviders updates local providers independently of CN model
+// metadata. If CN is unavailable, only explicit, previously written entries
+// for that source can survive.
+func ReconcileCNAndProviders(path, chatURL, apiKey string, cnModels []usage.LiveModel, providers []config.Provider, selected []string, cnUnavailable bool) (int, error) {
+	return syncCNManifest(path, chatURL, apiKey, cnModels, providers, selected, true, cnUnavailable)
+}
+func syncCNManifest(modelsJSONPath, chatURL, apiKey string, cnModels []usage.LiveModel, providers []config.Provider, selectedCNModels []string, reconcile, cnUnavailable bool) (int, error) {
+	modelsFileMu.Lock()
+	defer modelsFileMu.Unlock()
 	if dir := filepath.Dir(modelsJSONPath); dir != "" {
 		if _, err := os.Stat(dir); err != nil {
 			return 0, fmt.Errorf("国际客户端的数据目录还不存在（%s）：先启动一次国际客户端，再点注入", dir)
@@ -794,13 +873,13 @@ func SyncCNIntoIntl(modelsJSONPath, chatURL, apiKey string, cnModels []usage.Liv
 		validModels = append(validModels, m)
 	}
 
-	if len(validModels) == 0 && len(providers) == 0 {
+	if !reconcile && len(validModels) == 0 && len(providers) == 0 {
 		return 0, nil
 	}
 
 	// 构建允许注入的国内模型过滤映射
 	selectedSet := make(map[string]bool)
-	if len(selectedCNModels) == 0 {
+	if selectedCNModels == nil || (!reconcile && len(selectedCNModels) == 0) {
 		for _, id := range config.DefaultCuratedCNModels {
 			selectedSet[strings.ToLower(id)] = true
 		}
@@ -816,27 +895,44 @@ func SyncCNIntoIntl(modelsJSONPath, chatURL, apiKey string, cnModels []usage.Liv
 	var rawOld []byte
 	if raw, err := os.ReadFile(modelsJSONPath); err == nil {
 		rawOld = raw
-		list, _ = parseModelsJSON(raw)
+		var ok bool
+		list, ok = parseModelsJSON(raw)
+		if !ok {
+			return 0, fmt.Errorf("invalid model manifest: %s; original left intact", modelsJSONPath)
+		}
 	} else if !os.IsNotExist(err) {
 		return 0, err
 	}
-	if list == nil && len(rawOld) > 0 {
-		_ = os.WriteFile(modelsJSONPath+".wbmux-corrupt", rawOld, 0o644)
-	}
 
-	// 剥旧 + 保留用户条目
 	var kept []map[string]any
+	dirty := false
+	preserved := map[string]bool{}
 	for _, m := range list {
 		id, _ := m["id"].(string)
-		if isOwned(id) {
+		if !isOwned(id) || (reconcile && !strings.HasPrefix(id, IDPrefixCN) && !strings.HasPrefix(id, config.ProviderIDPrefix)) {
+			kept = append(kept, m)
 			continue
 		}
-		kept = append(kept, m)
+		model, cn := strings.CutPrefix(id, IDPrefixCN)
+		if cn && cnUnavailable && selectedSet[strings.ToLower(model)] && !IsMediaModel(model) && !preserved[id] {
+			preserved[id] = true
+			if m["url"] != chatURL || m["apiKey"] != apiKey {
+				m["url"] = chatURL
+				m["apiKey"] = apiKey
+				dirty = true
+			}
+			kept = append(kept, m)
+		} else {
+			dirty = true
+		}
 	}
 
 	added := 0
 	injectedIDs := make(map[string]bool)
 
+	if cnUnavailable {
+		validModels = nil
+	}
 	for _, m := range validModels {
 		lowerID := strings.ToLower(m.ID)
 		if !selectedSet[lowerID] {
@@ -921,11 +1017,14 @@ func SyncCNIntoIntl(modelsJSONPath, chatURL, apiKey string, cnModels []usage.Liv
 		}
 	}
 
+	if reconcile && !dirty && added == 0 {
+		return 0, nil
+	}
 	doc := modelsDoc{Models: kept}
 	if doc.Models == nil {
 		doc.Models = []map[string]any{}
 	}
-	out, err := json.MarshalIndent(doc, "", "  ")
+	out, err := marshalModelsUpdate(rawOld, doc.Models)
 	if err != nil {
 		return 0, err
 	}
@@ -934,16 +1033,7 @@ func SyncCNIntoIntl(modelsJSONPath, chatURL, apiKey string, cnModels []usage.Liv
 		return 0, fmt.Errorf("拒绝写入：生成的清单无法解析回 JSON：%w", err)
 	}
 
-	if raw, err := os.ReadFile(modelsJSONPath); err == nil {
-		_ = os.WriteFile(modelsJSONPath+".wbmux-bak", raw, 0o644)
-	}
-
-	tmp := modelsJSONPath + ".wbmux-tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return 0, err
-	}
-	if err := os.Rename(tmp, modelsJSONPath); err != nil {
-		_ = os.Remove(tmp)
+	if err := safefile.Replace(modelsJSONPath, rawOld, out, ".wbmux-bak"); err != nil {
 		return 0, err
 	}
 	return added, nil

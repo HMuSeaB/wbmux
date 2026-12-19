@@ -295,57 +295,21 @@ func TestSyncOnlyNonFreeIntlDoesNotWipeFile(t *testing.T) {
 // `null`。`null` 是合法 JSON（Unmarshal 成 nil 切片且不报错），所以判据
 // 不能只看 parse error——必须显式确认是数组。这种时候**不能**当作空清单
 // 重建（那会连用户自己的条目一起丢），而应保留原文、只在其上追加注入条目。
-func TestSyncRecoversFromCorruptFile(t *testing.T) {
-	for _, bad := range []string{"null", "{}", "", "  \n "} {
-		t.Run("bad="+strconv.Quote(bad), func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "models.json")
-			_ = os.WriteFile(path, []byte(bad), 0o644)
-
-			added, err := Sync(path, "http://x/v1/chat/completions", "tok",
-				[]usage.LiveModel{lm("hy3", true)}, nil)
-			if err != nil {
-				t.Fatalf("Sync: %v", err)
+func TestSyncRefusesCorruptFile(t *testing.T) {
+	for _, bad := range []string{"null", "{}", "", "  ", "broken"} {
+		t.Run(strconv.Quote(bad), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "models.json")
+			if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+				t.Fatal(err)
 			}
-			if added != 1 {
-				t.Fatalf("应仍能注入，得到 %d", added)
+			if n, err := Sync(path, "http://localhost", "dummy", []usage.LiveModel{lm("fixture", true)}, nil); err == nil || n != 0 {
+				t.Fatalf("invalid file accepted: %d, %v", n, err)
 			}
-			// 原文留档，不参与重建（空文件没有留档意义，允许没有）。
-			if strings.TrimSpace(bad) != "" {
-				if raw, err := os.ReadFile(path + ".wbmux-corrupt"); err != nil || string(raw) != bad {
-					t.Errorf("原文应留一份 .wbmux-corrupt 供事后查看：%v %q", err, raw)
-				}
-			}
-			raw, _ := os.ReadFile(path)
-			list := mustParse(t, raw)
-			if len(list) != 1 || list[0]["id"] != IDPrefix+"hy3" {
-				t.Errorf("应只含注入条目：%v", list)
+			orig, err := os.ReadFile(path)
+			if err != nil || string(orig) != bad {
+				t.Fatalf("modified original: %v", err)
 			}
 		})
-	}
-}
-
-// TestSyncCorruptFileKeepsUserEntries 是上一条的重点补充：损坏的是"文件
-// 外壳"，但用户条目其实还在（比如数组里手抖多写了个逗号）。原实现把它
-// 改名 `.wbmux-corrupt` 后当空清单重建，用户条目就此蒸发。现在必须尽力
-// 保住能解析出的合法条目。
-func TestSyncCorruptFileKeepsWholeFile(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "models.json")
-	// 尾部多余逗号——非法 JSON，但明显是用户的清单。
-	broken := `[{"id":"gpt-5.6-sol","vendor":"Custom","apiKey":"user-key"},]`
-	_ = os.WriteFile(path, []byte(broken), 0o644)
-
-	if _, err := Sync(path, "http://x/v1/chat/completions", "tok", []usage.LiveModel{lm("hy3", true)}, nil); err != nil {
-		t.Fatalf("Sync: %v", err)
-	}
-	// 原文必须被完整留档（含用户条目），用户能据此找回。
-	got, err := os.ReadFile(path + ".wbmux-corrupt")
-	if err != nil {
-		t.Fatalf("应留档原文: %v", err)
-	}
-	if string(got) != broken {
-		t.Errorf("留档应是原文：%q", got)
 	}
 }
 
@@ -951,5 +915,23 @@ func TestSyncOfficialContextWindowLadder(t *testing.T) {
 	}
 	if !foundGrok {
 		t.Errorf("未找到注入的 Grok 模型条目")
+	}
+}
+
+func TestReviewBackupPreservesPreviousDocument(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	original := []byte(`{"models":[{"id":"owner-model"}],"settings":{"customFlag":true}}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(path, "http://localhost", "fixture", []usage.LiveModel{lm("fixture", true)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path + ".wbmux-bak"); err != nil || string(b) != string(original) {
+		t.Fatal("previous file not backed up", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(b), "customFlag") || !strings.Contains(string(b), "owner-model") {
+		t.Fatal("user document fields were lost", err)
 	}
 }

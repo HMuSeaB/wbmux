@@ -3,7 +3,6 @@ package growth
 import (
 	"context"
 	"crypto/rand"
-	"fmt"
 	"math/big"
 	"strings"
 	"sync"
@@ -59,7 +58,7 @@ type GuardianConfig struct {
 	OnNote         func(level, text string) // 代理日志通知回调
 	MinInterval    time.Duration            // 最小重试间隔，默认 30s
 	MaxInterval    time.Duration            // 最大兜底间隔，默认 15m
-	AutoDailySweep bool                     // 是否开启每日跨天自动全量扫荡日常任务
+	AutoDailySweep bool                     // 兼容旧配置；后台只读，此开关不会触发扫荡
 	WakeCh         chan struct{}            // 手动立即唤醒通道
 }
 
@@ -100,7 +99,11 @@ func NewTravelGuardian(cfg GuardianConfig) *TravelGuardian {
 func (g *TravelGuardian) GetStatus() GuardianStatus {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	return g.status
+	cp := g.status
+	if len(g.status.Accounts) > 0 {
+		cp.Accounts = append([]GuardianAccountStatus(nil), g.status.Accounts...)
+	}
+	return cp
 }
 
 // TriggerNow 立即唤醒守护器执行一次巡检。
@@ -217,13 +220,11 @@ func (g *TravelGuardian) checkOnce(ctx context.Context) time.Duration {
 		return 5 * time.Minute
 	}
 	multi := len(accounts) > 1
-	today := now.Format("2006-01-02")
 
 	minWait := g.cfg.MaxInterval
 	states := make([]GuardianAccountStatus, 0, len(accounts))
 	var totalHarvests int
 	var totalCredits int64
-	allSweptToday := true
 	var lastErr string
 	var lastAction, lastActionDetail string
 	var lastActionAt time.Time
@@ -246,12 +247,6 @@ func (g *TravelGuardian) checkOnce(ctx context.Context) time.Duration {
 		cur.Name = guardianAccountName(acc)
 		cur.LastCheckAt = now
 
-		// 每日跨天静默全量扫荡（按账号独立记日期）
-		doSweep := g.cfg.AutoDailySweep && cur.LastDailySweepDate != today
-		if doSweep {
-			cur.LastDailySweepDate = today
-		}
-
 		wait := g.checkAccount(&cur, acc, now, multi)
 
 		g.mu.Lock()
@@ -259,13 +254,6 @@ func (g *TravelGuardian) checkOnce(ctx context.Context) time.Duration {
 		g.acctStates[key] = &cp
 		g.mu.Unlock()
 
-		if doSweep {
-			go g.runDailySweep(acc, today, multi)
-		}
-
-		if cur.LastDailySweepDate != today {
-			allSweptToday = false
-		}
 		totalHarvests += cur.TotalHarvests
 		totalCredits += cur.TotalHarvestCredits
 		if cur.LastError != "" {
@@ -321,9 +309,7 @@ func (g *TravelGuardian) checkOnce(ctx context.Context) time.Duration {
 		g.status.LastActionAt = lastActionAt
 		g.status.LastActionDetail = lastActionDetail
 	}
-	if g.cfg.AutoDailySweep && allSweptToday {
-		g.status.LastDailySweepDate = today
-	}
+
 	g.mu.Unlock()
 
 	return minWait
@@ -345,87 +331,9 @@ func (g *TravelGuardian) checkAccount(st *GuardianAccountStatus, acc GuardianAcc
 	st.State = travelSt.State
 
 	switch travelSt.State {
-	case "arrived":
-		// 猫咪已到达，自动收割并再次派遣
-		credit, claimErr := g.client.ClaimTravelReward(cred)
-		if claimErr != nil {
-			st.LastError = "自动领取猫咪旅行奖励失败: " + claimErr.Error()
-			return g.cfg.MinInterval
-		}
-
-		st.TotalHarvests++
-		st.TotalHarvestCredits += credit
-		st.Action = "harvest_and_depart"
-		st.LastActionAt = time.Now()
-		st.ActionDetail = fmt.Sprintf("收割 +%d 积分", credit)
-
-		// 立即重新派出咖啡馆旅行
-		newSt, departErr := g.client.DepartTravel(cred, 1)
-		locName := "咖啡馆"
-		remSeconds := int64(1800)
-		if departErr == nil && newSt != nil {
-			if newSt.Location != nil {
-				locName = newSt.Location.Name
-			}
-			if newSt.ArriveAt > newSt.ServerNow {
-				remSeconds = newSt.ArriveAt - newSt.ServerNow
-			}
-		}
-
-		noteMsg := fmt.Sprintf("%s猫咪旅行归来，自动收割 +%d 积分！已再次启程奔赴「%s」~",
-			guardianNotePrefix(acc, multi, "🐱 [旅行守护者] "), credit, locName)
-		if g.cfg.OnNote != nil {
-			g.cfg.OnNote("info", noteMsg)
-		}
-
-		// 根据剩余时间自适应休眠
-		wait := time.Duration(remSeconds)*time.Second + jitterSeconds(10, 30)
-		if wait < g.cfg.MinInterval {
-			wait = g.cfg.MinInterval
-		}
-		if wait > g.cfg.MaxInterval {
-			wait = g.cfg.MaxInterval
-		}
-		return wait
-
-	case "idle":
-		// 猫咪闲置，自动派遣出发
-		newSt, departErr := g.client.DepartTravel(cred, 1)
-		if departErr != nil {
-			st.LastError = "自动派遣旅行失败: " + departErr.Error()
-			return g.cfg.MinInterval
-		}
-
-		locName := "咖啡馆"
-		remSeconds := int64(1800)
-		if newSt != nil {
-			if newSt.Location != nil {
-				locName = newSt.Location.Name
-			}
-			if newSt.ArriveAt > newSt.ServerNow {
-				remSeconds = newSt.ArriveAt - newSt.ServerNow
-			}
-		}
-
-		st.Action = "depart"
-		st.LastActionAt = time.Now()
-		st.ActionDetail = fmt.Sprintf("派遣前往 %s", locName)
-
-		noteMsg := fmt.Sprintf("%s检测到猫咪闲置，已自动派遣启程前往「%s」旅行！",
-			guardianNotePrefix(acc, multi, "🐱 [旅行守护者] "), locName)
-		if g.cfg.OnNote != nil {
-			g.cfg.OnNote("info", noteMsg)
-		}
-
-		wait := time.Duration(remSeconds)*time.Second + jitterSeconds(10, 30)
-		if wait < g.cfg.MinInterval {
-			wait = g.cfg.MinInterval
-		}
-		if wait > g.cfg.MaxInterval {
-			wait = g.cfg.MaxInterval
-		}
-		return wait
-
+	case "arrived", "idle":
+		// Background checks are read-only. The user may act explicitly from the panel.
+		return g.cfg.MaxInterval
 	case "traveling":
 		// 正在旅行中，计算剩余时间并休眠到站
 		rem := travelSt.ArriveAt - travelSt.ServerNow
@@ -445,38 +353,11 @@ func (g *TravelGuardian) checkAccount(st *GuardianAccountStatus, acc GuardianAcc
 	}
 }
 
-// runDailySweep 执行每日跨天后台静默任务扫荡（按账号凭据）。
-func (g *TravelGuardian) runDailySweep(acc GuardianAccount, today string, multi bool) {
-	summary, err := g.client.SweepAll(acc.Cred)
-	if err != nil {
-		msg := "每日任务自动扫荡异常: " + err.Error()
-		key := guardianAccountKey(acc)
-		g.mu.Lock()
-		if st, ok := g.acctStates[key]; ok && st != nil {
-			st.LastError = msg
-		}
-		g.status.LastError = msg
-		g.mu.Unlock()
-		return
+func nonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
 	}
-
-	prefix := guardianNotePrefix(acc, multi, "🌅 [每日守护] ")
-	var noteText string
-	if summary.TotalCreditGranted > 0 || summary.TotalEnergyGranted > 0 {
-		noteText = fmt.Sprintf("%s今日成长任务自动扫荡入账：达成 %d 项任务，获得 +%d 积分与 +%d 能量！",
-			prefix, summary.TasksCompleted, summary.TotalCreditGranted, summary.TotalEnergyGranted)
-	} else if summary.TasksSkipped > 0 {
-		noteText = fmt.Sprintf("%s今日成长任务巡检完毕：此前已领 %d 项日常（当前无需重复领奖）。", prefix, summary.TasksSkipped)
-	} else {
-		noteText = prefix + "今日成长任务巡检完毕：当前账号已是最新状态。"
-	}
-	if summary.CompensationNotice != "" {
-		noteText += fmt.Sprintf("（%s）", summary.CompensationNotice)
-	}
-
-	if g.cfg.OnNote != nil {
-		g.cfg.OnNote("info", noteText)
-	}
+	return b
 }
 
 func (g *TravelGuardian) setError(errStr string) {

@@ -2,22 +2,20 @@ package webui
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/config"
 	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/custommodels"
-	"github.com/HMuSeaB/wbmux/internal/gatewayaudit"
 	"github.com/HMuSeaB/wbmux/internal/usage"
 	"github.com/HMuSeaB/wbmux/internal/variant"
 )
@@ -402,8 +400,8 @@ func TestChatStreamIsByteExact(t *testing.T) {
 // 带回来，代理全靠前缀判断走内置国际后端还是用户自备的端点。
 func TestResolveRoute(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Name: "自备A", BaseURL: "https://a.example/v1/chat/completions", APIKey: "sk-a"},
-		{ID: "p10", Name: "自备B", BaseURL: "https://b.example/v1/chat/completions", APIKey: "sk-b"},
+		{ID: "p1", Name: "自备A", BaseURL: "https://a.example/v1/chat/completions", APIKey: "sk-a", Models: []string{"deepseek-chat", "qwen-max"}},
+		{ID: "p10", Name: "自备B", BaseURL: "https://b.example/v1/chat/completions", APIKey: "sk-b", Models: []string{"glm-4"}},
 	}
 	cases := []struct {
 		name        string
@@ -422,9 +420,6 @@ func TestResolveRoute(t *testing.T) {
 		// p1 是 p10 的前缀：必须先匹配更长的那个，否则 p10 会被 p1 吃掉。
 		{"前缀更长的优先", "wbmux-byok-p10-glm-4", "glm-4", "自备B", "sk-b", ""},
 		{"外部工具直连（官方 id）", "deepseek-v4.1-flash", "deepseek-v4.1-flash", "国际后端", "", variant.Intl},
-		{"没见过的提供方前缀当不明来源", "wbmux-byok-p99-x", "wbmux-byok-p99-x", "国际后端", "", variant.Intl},
-		{"只有前缀没有模型名", "wbmux-byok-p1-", "wbmux-byok-p1-", "国际后端", "", variant.Intl},
-		{"国内只有前缀没有模型名", "wbmux-cn-", "wbmux-cn-", "国际后端", "", variant.Intl},
 		{"高频限免简写 hy4", "hy4", "hy4free", "国际后端", "", variant.Intl},
 		{"高频特惠简写 ds4.1flash", "ds4.1flash", "deepseek-v4.1-flash-sg", "国际后端", "", variant.Intl},
 		{"高频特惠简写 glm5.3 flash", "glm5.3 flash", "glm-5.3-flash", "国际后端", "", variant.Intl},
@@ -931,194 +926,88 @@ func TestExtractUsageFromBytes(t *testing.T) {
 	}
 }
 
-// TestModelBusyRetrySuccess 验证遇到上游 14003 Model Busy（算力繁忙）时自动退避重发且成功
-func TestModelBusyRetrySuccess(t *testing.T) {
-	origDelays := modelBusyRetryDelays
-	modelBusyRetryDelays = []time.Duration{2 * time.Millisecond}
-	defer func() { modelBusyRetryDelays = origDelays }()
+// A billing or rate-limit response is final, even if its body contains "model busy".
+func TestBillableLimitNoReplay(t *testing.T) {
+	for _, status := range []int{402, 429} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var n atomic.Int32
+			vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n.Add(1)
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"code":14003,"msg":"model busy"}`)
+			}))
+			defer vendor.Close()
+			env := newTestEnv(t, Options{})
+			if err := config.Save(config.Config{Providers: []config.Provider{{ID: "busy", Name: "Fixture", BaseURL: vendor.URL + "/v1/chat/completions", APIKey: "fixture", Models: []string{"alpha"}}}}); err != nil {
+				t.Fatal(err)
+			}
+			rec := chatViaHandler(t, env.srv, "custom-local:wbmux-byok-busy-alpha")
+			if rec.Code != status || n.Load() != 1 {
+				t.Fatalf("status=%d sends=%d", rec.Code, n.Load())
+			}
+		})
+	}
+}
 
-	reqCount := 0
-	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqCount++
-		if reqCount == 1 {
+func TestCNQuotaDoesNotRotateOrReplay(t *testing.T) {
+	env := newTestEnv(t, Options{})
+	srv := env.srv
+	p := srv.probe()
+	exp := time.Now().Add(24 * time.Hour).UnixMilli()
+
+	// 存入国际账号：绝不该出现在国内上游的请求头中
+	saveTestAccount(t, p, variant.Intl, credential.Account{
+		ID: "intl_1", UID: "uid-intl-1", Nickname: "国际1", Token: "SECRET_INTL_TOK_1",
+		RefreshToken: "SECRET_INTL_REF_1", Domain: "www.workbuddy.ai", ExpiresAt: exp,
+	}, true)
+	saveTestAccount(t, p, variant.Intl, credential.Account{
+		ID: "intl_2", UID: "uid-intl-2", Nickname: "国际2", Token: "SECRET_INTL_TOK_2",
+		RefreshToken: "SECRET_INTL_REF_2", Domain: "www.workbuddy.ai", ExpiresAt: exp,
+	}, false)
+
+	// 存入两个国内账号
+	saveTestAccount(t, p, variant.CN, credential.Account{
+		ID: "cn_1", UID: "uid-cn-1", Nickname: "国内1", Token: "cn-tok-1",
+		RefreshToken: "cn-ref-1", Domain: "www.codebuddy.cn", ExpiresAt: exp,
+	}, true)
+	saveTestAccount(t, p, variant.CN, credential.Account{
+		ID: "cn_2", UID: "uid-cn-2", Nickname: "国内2", Token: "cn-tok-2",
+		RefreshToken: "cn-ref-2", Domain: "www.codebuddy.cn", ExpiresAt: exp,
+	}, false)
+
+	var seenTokens []string
+	cnUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if strings.Contains(auth, "SECRET_INTL") {
+			t.Errorf("严重串侧：国内端点收到了国际账号 Token: %s", auth)
+		}
+		seenTokens = append(seenTokens, auth)
+		if auth == "Bearer cn-tok-1" {
 			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"code":14003,"msg":"model busy, please try later"}`))
+			_, _ = io.WriteString(w, `{"code":14000,"msg":"quota exceeded"}`)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"model\":\"busy-model\",\"choices\":[{\"delta\":{\"content\":\"hello recovered\"}}]}\n\n"+
-			"data: [DONE]\n\n")
+		_, _ = io.WriteString(w, fmt.Sprintf(testSSE, "glm-5.4", "国内备用号接管成功"))
 	}))
-	defer vendor.Close()
+	defer cnUp.Close()
 
-	restore := config.SetRoot(t.TempDir())
-	defer restore()
-	cfg := config.Config{Providers: []config.Provider{{
-		ID:      "p-busy",
-		Name:    "BusyTest",
-		BaseURL: vendor.URL + "/v1/chat/completions",
-		APIKey:  "sk-test",
-		Models:  []string{"busy-model"},
-	}}}
-	if err := config.Save(cfg); err != nil {
-		t.Fatalf("Save: %v", err)
+	srv.domesticEndpointFn = func() string { return cnUp.URL }
+	srv.domesticCredFn = func(*variant.Probe) (credential.Credential, error) {
+		return credential.Credential{Token: "cn-tok-1", UID: "uid-cn-1", Domain: "www.codebuddy.cn"}, nil
 	}
 
-	srv, err := New(Options{Token: "test-token", Probe: &variant.Probe{}})
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	rec := chatViaHandler(t, srv, "wbmux-cn-glm-5.4")
+	if rec.Code != 429 || len(seenTokens) != 1 || seenTokens[0] != "Bearer cn-tok-1" {
+		t.Fatalf("status=%d requests=%v", rec.Code, seenTokens)
 	}
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
-		strings.NewReader(`{"model":"custom-local:wbmux-byok-p-busy-busy-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
-	rec := httptest.NewRecorder()
-	srv.handleOpenAIChat(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("算力繁忙重试后应返回 200，实际返回 %d: %s", rec.Code, rec.Body.String())
-	}
-	if reqCount != 2 {
-		t.Errorf("期望重试后共发 2 次请求，实际发了 %d 次", reqCount)
-	}
-	if !strings.Contains(rec.Body.String(), "hello recovered") {
-		t.Errorf("响应体应包含重试成功的流式正文，实际为: %s", rec.Body.String())
-	}
-
-	auditSum := gatewayaudit.Default().GetSummary(1)
-	if len(auditSum.RecentRecords) > 0 {
-		latest := auditSum.RecentRecords[0]
-		if latest.ModelBusyRetries != 1 {
-			t.Errorf("审计记录中 ModelBusyRetries = %d, want 1", latest.ModelBusyRetries)
-		}
-		if len(latest.RetryDelays) != 1 {
-			t.Errorf("审计记录中 RetryDelays = %v, want 1 条记录", latest.RetryDelays)
-		}
+	a, err := credential.FindActiveAccount(p, variant.CN)
+	if err != nil || a == nil || a.ID != "cn_1" {
+		t.Fatalf("active account changed: %v", err)
 	}
 }
 
-// TestModelBusyRetryExhausted 验证当算力繁忙持续存在超过重试次数时如实透传 429
-func TestModelBusyRetryExhausted(t *testing.T) {
-	origDelays := modelBusyRetryDelays
-	modelBusyRetryDelays = []time.Duration{2 * time.Millisecond}
-	defer func() { modelBusyRetryDelays = origDelays }()
-
-	reqCount := 0
-	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqCount++
-		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(`{"code":14003,"msg":"model busy, please try later"}`))
-	}))
-	defer vendor.Close()
-
-	restore := config.SetRoot(t.TempDir())
-	defer restore()
-	cfg := config.Config{Providers: []config.Provider{{
-		ID:      "p-busy2",
-		Name:    "BusyTest2",
-		BaseURL: vendor.URL + "/v1/chat/completions",
-		APIKey:  "sk-test",
-		Models:  []string{"busy-model2"},
-	}}}
-	if err := config.Save(cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-
-	srv, err := New(Options{Token: "test-token", Probe: &variant.Probe{}})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
-		strings.NewReader(`{"model":"custom-local:wbmux-byok-p-busy2-busy-model2","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
-	rec := httptest.NewRecorder()
-	srv.handleOpenAIChat(rec, req)
-
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("重试耗尽后应返回 429，实际为 %d", rec.Code)
-	}
-
-	auditSum := gatewayaudit.Default().GetSummary(1)
-	if len(auditSum.RecentRecords) > 0 {
-		latest := auditSum.RecentRecords[0]
-		if latest.ModelBusyRetries != 1 {
-			t.Errorf("审计记录中 ModelBusyRetries = %d, want 1", latest.ModelBusyRetries)
-		}
-	}
-	if reqCount != 2 { // 初始 1 次 + 重试 1 次 (len(modelBusyRetryDelays) = 1)
-		t.Errorf("期望共发 2 次请求，实际发了 %d 次", reqCount)
-	}
-	if !strings.Contains(rec.Body.String(), "Model Busy") {
-		t.Errorf("错误信息应标明 Model Busy，实际为: %s", rec.Body.String())
-	}
-}
-
-// TestTransportRetryEOFSuccess 验证上游在返回响应头前直接断开（EOF）时，
-// 网关会新建连接自动重发并最终返回 200，而不是直接回 502。
-func TestTransportRetryEOFSuccess(t *testing.T) {
-	origDelays := transportRetryDelays
-	transportRetryDelays = []time.Duration{2 * time.Millisecond, 2 * time.Millisecond}
-	defer func() { transportRetryDelays = origDelays }()
-
-	reqCount := 0
-	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqCount++
-		_, _ = io.ReadAll(r.Body)
-		if reqCount == 1 {
-			hj, ok := w.(http.Hijacker)
-			if !ok {
-				t.Errorf("测试服务器不支持 Hijack")
-				return
-			}
-			conn, _, err := hj.Hijack()
-			if err == nil {
-				_ = conn.Close() // 不写任何响应直接断开，模拟上游 EOF
-			}
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"model\":\"eof-model\",\"choices\":[{\"delta\":{\"content\":\"hello after eof retry\"}}]}\n\n"+
-			"data: [DONE]\n\n")
-	}))
-	defer vendor.Close()
-
-	restore := config.SetRoot(t.TempDir())
-	defer restore()
-	cfg := config.Config{Providers: []config.Provider{{
-		ID:      "p-eof",
-		Name:    "EOFTest",
-		BaseURL: vendor.URL + "/v1/chat/completions",
-		APIKey:  "sk-test",
-		Models:  []string{"eof-model"},
-	}}}
-	if err := config.Save(cfg); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	srv, err := New(Options{Token: "test-token", Probe: &variant.Probe{}})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
-		strings.NewReader(`{"model":"custom-local:wbmux-byok-p-eof-eof-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
-	rec := httptest.NewRecorder()
-	srv.handleOpenAIChat(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("EOF 重试后应返回 200，实际返回 %d: %s", rec.Code, rec.Body.String())
-	}
-	if reqCount != 2 {
-		t.Errorf("期望首连 EOF + 重试成功共 2 次请求，实际发了 %d 次", reqCount)
-	}
-	if !strings.Contains(rec.Body.String(), "hello after eof retry") {
-		t.Errorf("响应体应包含重试成功的流式正文，实际为: %s", rec.Body.String())
-	}
-}
-
-// TestTransportRetryEOFExhausted 验证持续 EOF 时按阶梯重试耗尽后如实回 502。
-func TestTransportRetryEOFExhausted(t *testing.T) {
-	origDelays := transportRetryDelays
-	transportRetryDelays = []time.Duration{2 * time.Millisecond, 2 * time.Millisecond}
-	defer func() { transportRetryDelays = origDelays }()
+func TestBillablePostNotReplayedAfterEOF(t *testing.T) {
 
 	reqCount := 0
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1161,31 +1050,11 @@ func TestTransportRetryEOFExhausted(t *testing.T) {
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("持续 EOF 重试耗尽后应返回 502，实际为 %d", rec.Code)
 	}
-	if reqCount != 3 {
-		t.Errorf("期望初始 1 次 + 重试 2 次 = 3 次请求，实际发了 %d 次", reqCount)
+	if reqCount != 1 {
+		t.Fatalf("ambiguous POST replayed: %d requests", reqCount)
 	}
 	if !strings.Contains(rec.Body.String(), "上游请求失败") {
 		t.Errorf("502 响应应包含上游请求失败说明，实际为: %s", rec.Body.String())
-	}
-}
-
-func TestIsRetryableTransportError(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"EOF", io.EOF, true},
-		{"unexpected EOF", io.ErrUnexpectedEOF, true},
-		{"connection reset", errors.New("read tcp: connection reset by peer"), true},
-		{"wrapped EOF", fmt.Errorf("Post \"https://x\": %w", io.EOF), true},
-		{"context canceled", context.Canceled, false},
-		{"invalid JSON", errors.New("invalid character"), false},
-	}
-	for _, c := range cases {
-		if got := isRetryableTransportError(c.err); got != c.want {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
-		}
 	}
 }
 

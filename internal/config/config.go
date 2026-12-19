@@ -10,8 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/HMuSeaB/wbmux/internal/models"
+)
+
+var (
+	configFileMu    sync.Mutex
+	initialRealHome = func() string {
+		h, _ := os.UserHomeDir()
+		return h
+	}()
 )
 
 // DirName 是设置目录名。
@@ -108,7 +117,7 @@ type Config struct {
 	//
 	// 当此列表为空（用户尚未定制）时，wbmux 默认只注入 DefaultCuratedCNModels 精选模型，
 	// 避免将全部 30+ 款国内模型全量灌入导致国际版客户端下拉框臃肿杂乱。
-	SelectedCNModels []string `json:"selectedCNModels,omitempty"`
+	SelectedCNModels []string `json:"selectedCNModels"`
 
 	// ProxyChatRequests 控制大模型聊天请求转发是否使用系统代理（兼容旧开关）。
 	ProxyChatRequests *bool `json:"proxyChatRequests,omitempty"`
@@ -271,14 +280,13 @@ func GuardRealWrite(path string) {
 	if !inTestBinary() {
 		return
 	}
-	real, err := Dir()
-	if err != nil {
-		return
-	}
-	if rootOverride != "" {
+	if rootOverride != "" || initialRealHome == "" {
 		return // 已被隔离到临时目录，放行
 	}
-	if strings.HasPrefix(filepath.Clean(path), filepath.Clean(real)) {
+	real := filepath.Join(initialRealHome, DirName)
+	cleanReal := filepath.Clean(real)
+	cleanPath := filepath.Clean(path)
+	if cleanPath == cleanReal || strings.HasPrefix(cleanPath, cleanReal+string(filepath.Separator)) {
 		panic("测试试图往真实设置目录写文件：" + path)
 	}
 }
@@ -336,8 +344,11 @@ func Load() (Config, error) {
 	return c, nil
 }
 
-// Save 原子写入设置文件。
+// Save 原子写入设置文件（带进程内互斥与唯一临时文件，防止并发连点冲突）。
 func Save(c Config) error {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+
 	dir, err := Dir()
 	if err != nil {
 		return err
@@ -352,17 +363,81 @@ func Save(c Config) error {
 	}
 	raw = append(raw, '\n')
 
+	return writeConfigLocked(dir, raw)
+}
+
+// RemoveAccountModelSelection changes only the selected account key; preserve
+// unknown future settings and other sources rather than round-tripping through Config.
+func RemoveAccountModelSelection(key string) error {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	p, err := Path()
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(p)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return fmt.Errorf("设置文件不是有效对象，拒绝覆盖")
+	}
+	field, ok := obj["accountModelSelections"]
+	if !ok {
+		return nil
+	}
+	var selections map[string]json.RawMessage
+	if err := json.Unmarshal(field, &selections); err != nil || selections == nil {
+		return fmt.Errorf("模型勾选不是有效对象，拒绝覆盖")
+	}
+	if _, ok := selections[key]; !ok {
+		return nil
+	}
+	delete(selections, key)
+	if len(selections) == 0 {
+		delete(obj, "accountModelSelections")
+	} else {
+		obj["accountModelSelections"], err = json.Marshal(selections)
+		if err != nil {
+			return err
+		}
+	}
+	next, err := json.MarshalIndent(obj, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeConfigLocked(filepath.Dir(p), append(next, 10))
+}
+
+func writeConfigLocked(dir string, raw []byte) error {
 	p := filepath.Join(dir, "config.json")
-	tmp := p + ".tmp"
-	// 0600：这个文件里有界面令牌（见 GUIToken 的注释），按凭据对待。
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	GuardRealWrite(p)
+	f, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("创建临时设置文件失败: %w", err)
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("写入设置失败: %w", err)
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("刷盘设置失败: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("关闭临时设置文件失败: %w", err)
+	}
+	// 0600：这个文件里有界面令牌（见 GUIToken 的注释），按凭据对待。
+	_ = os.Chmod(tmp, 0o600)
 	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
 		return fmt.Errorf("保存设置失败: %w", err)
 	}
-	// WriteFile 的权限位只对新建文件生效，老文件得显式收一次。
 	// Windows 上 chmod 只映射只读位，失败也无所谓。
 	_ = os.Chmod(p, 0o600)
 	return nil

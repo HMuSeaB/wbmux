@@ -1,10 +1,9 @@
 package webui
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"strings"
 
 	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/multicheckin"
@@ -43,8 +42,8 @@ func (s *Server) handleCheckinAccounts(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleCheckinAccountsClaim 对指定账号（或全部账号）领取今日签到积分（幂等写操作）。
-// 请求体：{all:true} 或 {accounts:[{side,id}]}；为空时等价 all。
+// handleCheckinAccountsClaim 对指定账号（或显式 all=true 的全部账号）领取今日签到积分（幂等写操作）。
+// 请求体必须为合法 JSON 对象：{"all":true} 或 {"accounts":[{"side":"cn"|"intl","id":"..."}]}。
 func (s *Server) handleCheckinAccountsClaim(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
@@ -54,15 +53,24 @@ func (s *Server) handleCheckinAccountsClaim(w http.ResponseWriter, r *http.Reque
 		All      bool               `json:"all"`
 		Accounts []multicheckin.Ref `json:"accounts"`
 	}
-	if r.Body != nil {
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&req); err != nil && err != io.EOF {
-			writeErr(w, http.StatusBadRequest, "请求体无法解析")
-			return
-		}
+	if err := decodeMutationBody(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体格式无效")
+		return
+	}
+	if (req.All && len(req.Accounts) > 0) || (!req.All && len(req.Accounts) == 0) {
+		writeErr(w, http.StatusBadRequest, "必须且只能指定 all=true 或非空 accounts 列表")
+		return
 	}
 
 	refs := req.Accounts
-	if req.All || len(refs) == 0 {
+	if !req.All {
+		for _, ref := range refs {
+			if (ref.Side != string(variant.CN) && ref.Side != string(variant.Intl)) || strings.TrimSpace(ref.ID) == "" {
+				writeErr(w, http.StatusBadRequest, "账号参数无效：side 必须精确为 cn 或 intl，且 id 不能为空")
+				return
+			}
+		}
+	} else {
 		refs = nil
 		for _, side := range []variant.ID{variant.CN, variant.Intl} {
 			accs, err := credential.ListAccounts(s.probe(), side)
@@ -124,58 +132,11 @@ func (s *Server) handleCheckinAccountsClaim(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// handleCheckinAccountsAuto 对所有国内账号执行自动签到：先查、今天未签才领。
+// Retain an explicit refusal for older UI builds, before all account lookup.
 func (s *Server) handleCheckinAccountsAuto(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
 		return
 	}
-	if !s.autoCheckinEnabled() {
-		writeJSON(w, map[string]any{
-			"skipped": "disabled",
-			"note":    "自动签到已关闭（在「每日签到」页的「打开界面时自动签到」里可以打开）。",
-			"results": []multicheckin.ClaimOutcome{},
-		})
-		return
-	}
-	outcomes := multicheckin.AutoClaimAll(s.probe(), s.checkinDeps())
-	if outcomes == nil {
-		outcomes = []multicheckin.ClaimOutcome{}
-	}
-	claimed, already, skipped, failed, credit := 0, 0, 0, 0, 0
-	for _, o := range outcomes {
-		name := multiAccountLabel(o.ID, o.Nickname, o.UID)
-		switch {
-		case o.Error != "":
-			failed++
-			s.logf("自动签到（多账号）：%s 失败：%s", name, o.Error)
-		case o.Skipped == "inactive":
-			skipped++
-		case o.AlreadyCheckedIn:
-			already++
-		default:
-			claimed++
-			credit += o.Credit
-			s.logf("自动签到（多账号）：%s 领取成功，本次 %d 积分", name, o.Credit)
-		}
-	}
-	note := fmt.Sprintf("多账号自动签到：新领取 %d 个，已签过 %d 个", claimed, already)
-	if skipped > 0 {
-		note += fmt.Sprintf("，跳过 %d 个", skipped)
-	}
-	if failed > 0 {
-		note += fmt.Sprintf("，失败 %d 个", failed)
-	}
-	if credit > 0 {
-		note += fmt.Sprintf("，共得 %d 积分", credit)
-	}
-	writeJSON(w, map[string]any{
-		"results": outcomes,
-		"claimed": claimed,
-		"already": already,
-		"skipped": skipped,
-		"failed":  failed,
-		"credit":  credit,
-		"note":    note,
-	})
+	writeErr(w, http.StatusForbidden, "多账号自动签到已停用。请手动选择账号并领取。")
 }
