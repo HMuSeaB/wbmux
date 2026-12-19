@@ -166,3 +166,57 @@ func TestRefreshAccount_Integration(t *testing.T) {
 		t.Errorf("返回的活跃账号不符: %v", refreshed3)
 	}
 }
+
+func TestDoTokenRefresh_CNUsesCNGateway(t *testing.T) {
+	hit := false
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		if r.URL.Path != "/v2/plugin/auth/token/refresh" {
+			t.Errorf("路径不对: %s", r.URL.Path)
+		}
+		if r.Header.Get("X-Product") != "SaaS" {
+			t.Errorf("国内刷新应带 X-Product: SaaS，得到 %q", r.Header.Get("X-Product"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		res := tokenRefreshResponse{Code: 0, Msg: "success"}
+		res.Data.AccessToken = "cn_new_access"
+		res.Data.RefreshToken = "cn_new_refresh"
+		res.Data.ExpiresIn = 3600
+		res.Data.Domain = "www.codebuddy.cn"
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+	defer ts.Close()
+
+	prevCN := authRefreshCNBaseURL
+	authRefreshCNBaseURL = ts.URL
+	defer func() { authRefreshCNBaseURL = prevCN }()
+
+	res, err := DoTokenRefresh(context.Background(), ts.Client(), nil, "cn_refresh_token", "www.codebuddy.cn")
+	if err != nil {
+		t.Fatalf("国内刷新失败: %v", err)
+	}
+	if !hit {
+		t.Fatal("国内账号的刷新请求没有发往国内刷新网关")
+	}
+	if res.AccessToken != "cn_new_access" {
+		t.Errorf("期望 cn_new_access，实际 %s", res.AccessToken)
+	}
+}
+
+func TestIsCNAuthDomain(t *testing.T) {
+	cases := map[string]bool{
+		"www.codebuddy.cn":    true,
+		"codebuddy.cn":        true,
+		"www.workbuddy.cn":    true,
+		"copilot.tencent.com": true,
+		"www.workbuddy.ai":    false,
+		"workbuddy.ai":        false,
+		"":                    false,
+		"evilcodebuddy.cn":    false,
+	}
+	for d, want := range cases {
+		if got := isCNAuthDomain(d); got != want {
+			t.Errorf("isCNAuthDomain(%q)=%v，期望 %v", d, got, want)
+		}
+	}
+}

@@ -43,6 +43,26 @@ type RefreshResult struct {
 
 var authRefreshBaseURL = OfficialBaseURL
 
+// authRefreshCNBaseURL 是国内版账号的令牌刷新网关。国内版登录/授权链路
+// （LoginFlowManager 的 CN 分支）走 copilot.tencent.com；此前刷新请求一律
+// 发往国际版 www.workbuddy.ai，国内账号的 RefreshToken 在那里不被识别
+// （invalid or expired refresh_token），401 后自动保鲜必然失败。
+var authRefreshCNBaseURL = OfficialCNBaseURL
+
+// isCNAuthDomain 判断账号域是否属于国内版授权体系。
+func isCNAuthDomain(domain string) bool {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" {
+		return false
+	}
+	for _, suffix := range []string{".codebuddy.cn", ".workbuddy.cn", "copilot.tencent.com"} {
+		if d == strings.TrimPrefix(suffix, ".") || strings.HasSuffix(d, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // SetAuthRefreshBaseURLForTest 供单元测试注入 mock 授权中心地址
 func SetAuthRefreshBaseURLForTest(u string) func() {
 	prev := authRefreshBaseURL
@@ -67,7 +87,11 @@ func DoTokenRefresh(ctx context.Context, client *http.Client, probe *variant.Pro
 		domain = OfficialAuthDomain
 	}
 
-	refreshURL := authRefreshBaseURL + "/v2/plugin/auth/token/refresh"
+	refreshBase := authRefreshBaseURL
+	if authRefreshBaseURL == OfficialBaseURL && isCNAuthDomain(domain) {
+		refreshBase = authRefreshCNBaseURL
+	}
+	refreshURL := refreshBase + "/v2/plugin/auth/token/refresh"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, refreshURL, bytes.NewReader([]byte("{}")))
 	if err != nil {
 		return nil, fmt.Errorf("创建刷新请求失败: %w", err)
@@ -80,6 +104,11 @@ func DoTokenRefresh(ctx context.Context, client *http.Client, probe *variant.Pro
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Domain", domain)
+	if isCNAuthDomain(domain) {
+		req.Header.Set("Origin", OfficialCNOrigin)
+		req.Header.Set("Referer", OfficialCNOrigin+"/")
+		req.Header.Set("X-Product", "SaaS")
+	}
 	req.Header.Set("X-Refresh-Token", refreshToken)
 	req.Header.Set("X-Auth-Refresh-Source", "plugin")
 	req.Header.Set("User-Agent", telemetry.UserAgent(homeDir))

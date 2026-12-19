@@ -232,6 +232,14 @@ func (p *chatPipeline) tryAuthRefresh(resp *http.Response) bool {
 		}
 		newAcc, errRefresh := credential.RefreshAccount(p.req.Context(), probeHTTPClient(), p.s.probe(), p.route.AccountSide, p.route.AccountID)
 		if errRefresh != nil || newAcc == nil || newAcc.Token == "" {
+			reason := "刷新接口未返回新令牌"
+			if errRefresh != nil {
+				reason = compactError(errRefresh.Error())
+			}
+			p.s.note(ProxyLogEntry{
+				Level: "warn", Model: p.route.Model, Tools: p.up.Tools,
+				Text: fmt.Sprintf("账号路由 401 自动刷新失败（账号 %s）：%s", p.route.Label, reason),
+			})
 			return false
 		}
 		p.s.note(ProxyLogEntry{
@@ -499,6 +507,10 @@ func (p *chatPipeline) execute() {
 	// 4. 网关大上下文自适应智能兜底瘦身 (Adaptive Context Slimming)
 	if p.tryAdaptiveSlimming(resp, isModelBusy) {
 		return
+	}
+
+	if resp.StatusCode == http.StatusUnauthorized && p.route.AccountRoute {
+		msg = fmt.Sprintf("账号 %s 登录已失效（RefreshToken 无效或已被撤销），请到 wbmux「概览与额度」重新添加/登录该账号", p.route.Label)
 	}
 
 	p.s.observe(p.route.Model, resp.StatusCode, msg)
