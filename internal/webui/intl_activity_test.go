@@ -145,26 +145,71 @@ func TestIntlActivityAccountsMultiAccount(t *testing.T) {
 		t.Errorf("坏号应返回错误且不标 ok: %+v", listed.Accounts[2])
 	}
 
-	for _, body := range []string{`{"all":true}`, `{"accounts":[{"side":"intl","id":"acc_intl_b"}]}`} {
-		res := env.do(t, "POST", "/api/growth/intl/accounts/simulate-active", body, true)
-		if res.code != 403 {
-			t.Fatalf("simulation status=%d", res.code)
-		}
+	// 2) 手动模拟选中账号 B：成功后才标记今日完成，会话只发一次。
+	simRes := env.do(t, http.MethodPost, "/api/growth/intl/accounts/simulate-active",
+		`{"accounts":[{"side":"intl","id":"acc_intl_b"}]}`, true)
+	if simRes.code != http.StatusOK {
+		t.Fatalf("模拟选中账号应 200，得到 %d: %s", simRes.code, simRes.body)
 	}
-	if _, err := srv.AutoSimulateIntlAccounts(""); err == nil {
-		t.Fatal("scheduled simulation accepted")
+	var simOut struct {
+		Success int                `json:"success"`
+		Skipped int                `json:"skipped"`
+		Failed  int                `json:"failed"`
+		Results []intlActiveResult `json:"results"`
 	}
-	if _, err := srv.AutoSimulateIntlActive(""); err == nil {
-		t.Fatal("single simulation accepted")
+	simRes.decode(t, &simOut)
+	if simOut.Success != 1 || simOut.Failed != 0 || len(simOut.Results) != 1 || !simOut.Results[0].SimulatedToday {
+		t.Errorf("账号 B 模拟结果不对: %+v", simOut)
+	}
+	today := time.Now().Format("2006-01-02")
+	if usage.IntlSimAccountDay("acc_intl_b") != today {
+		t.Errorf("成功后应标记账号 B 今日已模拟，得到 %q", usage.IntlSimAccountDay("acc_intl_b"))
 	}
 	mu.Lock()
-	if len(chatTokens) != 0 || reportCount != 0 {
-		t.Errorf("sent chat or report")
+	if chatTokens["tok-b"] != 1 || reportCount != 1 {
+		t.Errorf("账号 B 应只发一次会话并上报一次: chat=%v report=%d", chatTokens, reportCount)
 	}
 	mu.Unlock()
-	if usage.IntlSimAccountDay("acc_intl_b") != "" {
-		t.Fatal("false completion")
+
+	// 3) 全部模拟：A 成功、B 今日已完成跳过、坏号失败且不落日期。
+	allRes := env.do(t, http.MethodPost, "/api/growth/intl/accounts/simulate-active", `{"all":true}`, true)
+	if allRes.code != http.StatusOK {
+		t.Fatalf("全部模拟应 200，得到 %d: %s", allRes.code, allRes.body)
 	}
+	var allOut struct {
+		Success int `json:"success"`
+		Skipped int `json:"skipped"`
+		Failed  int `json:"failed"`
+	}
+	allRes.decode(t, &allOut)
+	if allOut.Success != 1 || allOut.Skipped != 1 || allOut.Failed != 1 {
+		t.Errorf("全部模拟汇总不对: %+v", allOut)
+	}
+	if usage.IntlSimAccountDay("acc_intl_bad") != "" {
+		t.Error("失败账号不应标记今日完成")
+	}
+	mu.Lock()
+	if chatTokens["tok-a"] != 1 || chatTokens["tok-b"] != 1 {
+		t.Errorf("已完成账号不应重复发会话: %v", chatTokens)
+	}
+	mu.Unlock()
+
+	// 并发撞车：手动与定时同时跑，今日已完成的账号不重复发会话。
+	var wg2 sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg2.Add(1)
+		go func() {
+			defer wg2.Done()
+			_, _ = srv.AutoSimulateIntlAccounts("")
+			_, _ = srv.AutoSimulateIntlActive("")
+		}()
+	}
+	wg2.Wait()
+	mu.Lock()
+	if chatTokens["tok-a"] != 1 || chatTokens["tok-b"] != 1 {
+		t.Errorf("并发撞车不应重复发会话: %v", chatTokens)
+	}
+	mu.Unlock()
 
 	// 4) 按账号兑换里程碑奖励。
 	redeemRes := env.do(t, http.MethodPost, "/api/growth/redeem", `{"id":"acc_intl_b","tier":"7d"}`, true)
@@ -189,22 +234,4 @@ func TestIntlActivityAccountsMultiAccount(t *testing.T) {
 	if streak.Days != 9 {
 		t.Errorf("应返回账号 B 的连签 9 天，得到 %d", streak.Days)
 	}
-}
-
-func TestConcurrentSimulationRemainsDisabled(t *testing.T) {
-	env := newTestEnv(t, Options{})
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := env.srv.AutoSimulateIntlAccounts(""); err == nil {
-				t.Error("scheduled simulation accepted")
-			}
-			if _, err := env.srv.AutoSimulateIntlActive(""); err == nil {
-				t.Error("manual simulation accepted")
-			}
-		}()
-	}
-	wg.Wait()
 }

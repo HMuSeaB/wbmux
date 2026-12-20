@@ -307,7 +307,14 @@ func TestHandleGrowthIntlSimulateActive(t *testing.T) {
 	reqPost := httptest.NewRequest(http.MethodPost, "/api/growth/intl/simulate-active", strings.NewReader(`{"model":"deepseek-v4.1-flash-sg"}`))
 	recPost := httptest.NewRecorder()
 	srv.handleGrowthIntlSimulateActive(recPost, reqPost)
-	if recPost.Code != http.StatusForbidden {
-		t.Fatalf("unexpected status: %d", recPost.Code)
+	if recPost.Code != http.StatusOK {
+		t.Fatalf("POST 模拟对话应返回 200，得到 %d：%s", recPost.Code, recPost.Body.String())
+	}
+	// 今日已完成：再次 POST 直接回显，不重复发起会话。
+	reqAgain := httptest.NewRequest(http.MethodPost, "/api/growth/intl/simulate-active", strings.NewReader(`{"model":"deepseek-v4.1-flash-sg"}`))
+	recAgain := httptest.NewRecorder()
+	srv.handleGrowthIntlSimulateActive(recAgain, reqAgain)
+	if recAgain.Code != http.StatusOK {
+		t.Fatalf("重复 POST 应返回 200 回显，得到 %d：%s", recAgain.Code, recAgain.Body.String())
 	}
 }
