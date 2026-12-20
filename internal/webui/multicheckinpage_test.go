@@ -132,36 +132,59 @@ func TestMultiCheckinEndpoints(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Old auto endpoints must not look up or receive any reward, including
-	// accounts whose local configuration previously enabled auto check-in.
-	for _, legacy := range []bool{false, true} {
-		cfg, e := config.Load()
-		if e != nil {
-			t.Fatal(e)
-		}
-		cfg.AutoCheckin = &legacy
-		if e := config.Save(cfg); e != nil {
-			t.Fatal(e)
-		}
-		resetHits()
-		for _, path := range []string{"/api/checkin/accounts/auto", "/api/checkin/auto", "/api/checkin/auto-toggle"} {
-			r := env.do(t, http.MethodPost, path, `{"enabled":true}`, true)
-			if r.code != http.StatusForbidden {
-				t.Fatalf("%s: %d", path, r.code)
-			}
-		}
-		r := env.do(t, http.MethodGet, "/api/checkin/auto-toggle", "", true)
-		var out struct{ Enabled, Available bool }
-		r.decode(t, &out)
-		if r.code != 200 || out.Enabled || out.Available {
-			t.Fatal("old auto toggle advertised enabled")
-		}
-		mu.Lock()
-		if len(statusHits) > 0 || len(claimHits) > 0 {
-			t.Error("automatic path made requests")
-		}
-		mu.Unlock()
+	// 3) 自动签到开关关闭时：auto 入口零副作用，不查不领。
+	cfg, e := config.Load()
+	if e != nil {
+		t.Fatal(e)
 	}
+	off := false
+	cfg.AutoCheckin = &off
+	if e := config.Save(cfg); e != nil {
+		t.Fatal(e)
+	}
+	resetHits()
+	for _, path := range []string{"/api/checkin/accounts/auto", "/api/checkin/auto"} {
+		r := env.do(t, http.MethodPost, path, `{}`, true)
+		if r.code != http.StatusOK {
+			t.Fatalf("%s 关闭时应 200 跳过，得到 %d: %s", path, r.code, r.body)
+		}
+	}
+	mu.Lock()
+	if len(statusHits) > 0 || len(claimHits) > 0 {
+		t.Errorf("自动签到关闭时不应发任何请求: status=%v claim=%v", statusHits, claimHits)
+	}
+	mu.Unlock()
+
+	// 4) 打开开关后：多账号 auto 先查、只领未签的备用号；主号已签不重复领。
+	tog := env.do(t, http.MethodPost, "/api/checkin/auto-toggle", `{"enabled":true}`, true)
+	if tog.code != http.StatusOK {
+		t.Fatalf("打开自动签到开关应 200，得到 %d: %s", tog.code, tog.body)
+	}
+	get := env.do(t, http.MethodGet, "/api/checkin/auto-toggle", "", true)
+	var togOut struct{ Enabled bool }
+	get.decode(t, &togOut)
+	if get.code != http.StatusOK || !togOut.Enabled {
+		t.Fatalf("开关应读回开启: %d %+v", get.code, togOut)
+	}
+	resetHits()
+	auto := env.do(t, http.MethodPost, "/api/checkin/accounts/auto", `{}`, true)
+	if auto.code != http.StatusOK {
+		t.Fatalf("多账号自动签到应 200，得到 %d: %s", auto.code, auto.body)
+	}
+	var autoRes struct {
+		Claimed int `json:"claimed"`
+		Already int `json:"already"`
+		Failed  int `json:"failed"`
+	}
+	auto.decode(t, &autoRes)
+	if autoRes.Claimed != 1 || autoRes.Already != 1 || autoRes.Failed != 0 {
+		t.Errorf("自动签到汇总不对: %+v", autoRes)
+	}
+	mu.Lock()
+	if claimHits["Bearer tok-alt"] != 1 || len(claimHits) != 1 {
+		t.Errorf("自动签到只应领未签的备用号一次: %v", claimHits)
+	}
+	mu.Unlock()
 
 	// 5) 方法约束与鉴权。
 	if res := env.do(t, http.MethodPost, "/api/checkin/accounts", "{}", true); res.code != http.StatusMethodNotAllowed {
