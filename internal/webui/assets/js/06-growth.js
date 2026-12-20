@@ -558,7 +558,7 @@
       } else if (isClaimable) {
         btnAction = el("button", {
           class: "primary",
-          style: "font-size:11px;padding:4px 10px;background:#ebb23a;color:#111;font-weight:600;border:none;box-shadow:0 0 10px rgba(235,178,58,0.3)",
+          style: "font-size:11px;padding:4px 10px",
           text: "🎁 领取奖励"
         });
         btnAction.addEventListener("click", function () {

@@ -37,13 +37,13 @@
     // Tab 导航栏
     var currentTab = "auto"; // "auto" | "manual"
     var tabAuto = el("button", {
-      class: "pill ok",
-      style: "cursor:pointer;font-size:12px;padding:6px 14px;border:1px solid rgba(16,185,129,0.35);background:rgba(16,185,129,0.12)",
+      class: "primary",
+      style: "font-size:12px;padding:6px 14px",
       text: "⚡ 官方拟真一键获取 (推荐)"
     });
     var tabManual = el("button", {
-      class: "pill",
-      style: "cursor:pointer;font-size:12px;padding:6px 14px;border:1px solid var(--g4);background:transparent",
+      class: "ghost",
+      style: "font-size:12px;padding:6px 14px",
       text: "📋 手动粘贴 Token (备用)"
     });
     var tabNav = el("div", { style: "display:flex;gap:10px;margin-bottom:14px" }, [tabAuto, tabManual]);
@@ -72,7 +72,7 @@
 
     var btnLaunchAuth = el("button", {
       class: "btn-hero",
-      style: "width:100%;justify-content:center;padding:10px 18px;font-size:13.5px;font-weight:600",
+      style: "width:100%;justify-content:center;padding:10px 18px;font-size:13.5px",
       text: "🚀 启动官方正规登录获取"
     });
     authActionBox.appendChild(btnLaunchAuth);
@@ -174,23 +174,15 @@
     // Tab 切换逻辑
     tabAuto.onclick = function () {
       currentTab = "auto";
-      tabAuto.style.background = "rgba(16,185,129,0.12)";
-      tabAuto.style.borderColor = "rgba(16,185,129,0.35)";
-      tabAuto.className = "pill ok";
-      tabManual.style.background = "transparent";
-      tabManual.style.borderColor = "var(--g4)";
-      tabManual.className = "pill";
+      tabAuto.className = "primary";
+      tabManual.className = "ghost";
       paneAuto.style.display = "flex";
       paneManual.style.display = "none";
     };
     tabManual.onclick = function () {
       currentTab = "manual";
-      tabManual.style.background = "rgba(99,102,241,0.12)";
-      tabManual.style.borderColor = "rgba(99,102,241,0.35)";
-      tabManual.className = "pill ok";
-      tabAuto.style.background = "transparent";
-      tabAuto.style.borderColor = "var(--g4)";
-      tabAuto.className = "pill";
+      tabManual.className = "primary";
+      tabAuto.className = "ghost";
       paneAuto.style.display = "none";
       paneManual.style.display = "flex";
     };
@@ -447,7 +439,7 @@
           if (a.hasRefreshToken) {
             var btnRefresh = el("button", {
               class: "ghost",
-              style: "padding:3px 8px;font-size:11px;color:#a5b4fc",
+              style: "padding:3px 8px;font-size:11px",
               text: "保鲜",
               title: "使用 RefreshToken 立即无感换新 AccessToken",
               onclick: function () {
@@ -497,8 +489,8 @@
           }
 
           var btnDel = el("button", {
-            class: "ghost",
-            style: "padding:3px 8px;font-size:11px;color:var(--bad)",
+            class: "ghost danger",
+            style: "padding:3px 8px;font-size:11px",
             text: "删除",
             onclick: function () {
               if (!confirm("确定从本地移除账号「" + (a.nickname || a.uid) + "」吗？")) return;
@@ -556,7 +548,7 @@
       el("div", { style: "display:flex;gap:8px" }, [
         el("button", {
           class: "ghost",
-          style: "padding:5px 12px;font-size:12px;color:var(--accent);border-color:rgba(var(--accent-rgb),0.35)",
+          style: "padding:5px 12px;font-size:12px",
           text: "🛡️ 导出/备份凭据",
           onclick: function () {
             showCredentialExportModal(side);
@@ -905,7 +897,7 @@
     var accName = lv.nickname || (lv.uid ? lv.uid.slice(0, 16) + "…" : "未命名");
     var refreshBtn = el("button", {
       class: "ghost",
-      style: "font-size:11px;padding:3px 8px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--ink-2);border-radius:var(--r-sm)",
+      style: "font-size:11px;padding:3px 8px;display:inline-flex;align-items:center;gap:4px;cursor:pointer",
       html: '<svg class="ico ico-xs"><use href="#i-reload"/></svg><span>即时同步</span>',
       onclick: function () {
         refreshBtn.classList.add("loading");
@@ -1749,7 +1741,7 @@
       var btnSyncNow = el("button", {
         type: "button",
         class: "btn-m-action",
-        style: "padding:2px 8px;font-size:11px;color:var(--brand);border-color:rgba(99,179,196,0.3)",
+        style: "padding:2px 8px;font-size:11px",
         html: ICO("refresh", "ico-sm") + " 立即同步",
         title: "立即将勾选的国内模型写入国际端 models.json"
       });
@@ -2154,7 +2146,7 @@
       el("div", { class: "dash-head-actions" }, [
         el("button", {
           class: "ghost",
-          style: "padding:3px 10px;font-size:11.5px;white-space:nowrap;color:var(--accent);border-color:rgba(var(--accent-rgb),0.35)",
+          style: "padding:3px 10px;font-size:11.5px;white-space:nowrap",
           text: "＋ 添加账号",
           title: "添加国内版账号到多账号池（不抢占当前主账号）",
           onclick: function () {
@@ -2265,7 +2257,7 @@
       el("div", { class: "dash-head-actions" }, [
         el("button", {
           class: "ghost",
-          style: "padding:3px 10px;font-size:11.5px;white-space:nowrap;color:var(--accent);border-color:rgba(var(--accent-rgb),0.35)",
+          style: "padding:3px 10px;font-size:11.5px;white-space:nowrap",
           text: "＋ 添加账号",
           title: "添加国际版账号到多账号池（不抢占当前主账号）",
           onclick: function () {

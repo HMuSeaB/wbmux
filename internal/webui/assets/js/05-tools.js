@@ -116,7 +116,7 @@
       }, ["📥 直接导入国内版 WB"]),
       el("button", {
         class: "primary",
-        style: "font-size:12px; padding:5px 12px; background:#0ea5e9",
+        style: "font-size:12px; padding:5px 12px",
         onclick: function () { importZCodeDirect(tr.sessionId, tr.title, "intl"); }
       }, ["🌐 直接导入国际版 WB"]),
       el("button", {
@@ -125,8 +125,8 @@
         onclick: function () { exportZCode(tr.sessionId, false); }
       }, ["📄 导出 Markdown"]),
       el("button", {
-        class: "ghost",
-        style: "font-size:12px; padding:5px 12px; color:#f87171; border-color:rgba(248,113,113,0.35)",
+        class: "ghost danger",
+        style: "font-size:12px; padding:5px 12px",
         onclick: function () { deleteZCode(tr.sessionId, tr.title); }
       }, ["🗑️ 彻底删除此会话"]),
     ]);
@@ -723,6 +723,7 @@
     if (!btnEl) return;
     btnEl.disabled = true;
     var origHtml = btnEl.innerHTML;
+    var origClass = btnEl.className;
     btnEl.innerHTML = '<span class="spinner-sm"></span> 模拟对话中…';
 
     if (resultBoxEl) {
@@ -736,8 +737,7 @@
     api("/api/growth/intl/simulate-active", { method: "POST" }).then(function (res) {
       btnEl.disabled = false;
       btnEl.innerHTML = '<svg class="ico ico-sm" aria-hidden="true" style="margin-right:3px"><use href="#i-check"/></svg> 今日已模拟';
-      btnEl.style.background = "rgba(34,197,94,0.18)";
-      btnEl.style.color = "var(--green, #22c55e)";
+      btnEl.className = "ghost";
       toast("模拟对话成功！官方次日统一发放 +30 积分奖励", "ok");
       if (typeof onDone === "function") onDone();
 
@@ -770,6 +770,7 @@
       loadUsage(true, true);
     }).catch(function (err) {
       btnEl.disabled = false;
+      btnEl.className = origClass;
       btnEl.innerHTML = origHtml;
       if (resultBoxEl) {
         resultBoxEl.hidden = false;
@@ -981,8 +982,8 @@
                     : el("span", { class: "pill warn", style: "font-size:10px;padding:2px 7px" }, ["尚未生成配置"]));
 
       var btnOpen = el("button", {
-        class: "ghost",
-        style: "padding:3px 9px;font-size:11px;height:26px;border-color:rgba(255,255,255,0.12);background:rgba(255,255,255,0.03);display:inline-flex;align-items:center;gap:4px;flex:none",
+        class: "ghost compact",
+        style: "height:26px;flex:none",
         title: "在 Windows 资源管理器中打开该目录"
       }, [
         el("svg", { class: "ico-sm", style: "width:13px;height:13px" }, [el("use", { href: "#i-folder" })]),

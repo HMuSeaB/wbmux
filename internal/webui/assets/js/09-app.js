@@ -663,15 +663,14 @@
     var btnDismiss = el("button", { class: "ghost", text: "稍后再说", onclick: closeModal });
     var btnStartDownload = el("button", {
       class: "primary",
-      style: "font-weight:600",
       text: "⚡ 立即开始下载并更新"
     });
 
     // 下载中/下载后操作按钮
     var btnCancel = el("button", { class: "ghost", style: "display:none", text: "后台运行", onclick: closeModal });
     var btnQuitRestart = el("button", {
-      class: "primary ok",
-      style: "display:none;font-weight:600",
+      class: "primary",
+      style: "display:none",
       text: "⚡ 退出以完成更新",
       onclick: function () {
         btnQuitRestart.disabled = true;

@@ -176,7 +176,8 @@
       }
 
       var btnSetDst = el("button", {
-        style: "height:22px;padding:0 8px;font-size:11px;margin-left:8px;background:var(--g2);border:1px solid var(--border);border-radius:4px;color:var(--ink-2);cursor:pointer",
+        class: "ghost compact",
+        style: "height:22px;padding:0 8px;font-size:11px;margin-left:8px",
         title: "将此路径填入下方「到」目标输入框"
       }, [el("span", { text: "选为目标" })]);
       btnSetDst.addEventListener("click", function (ev) {
