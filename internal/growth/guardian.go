@@ -373,15 +373,25 @@ func (g *TravelGuardian) checkAccount(st *GuardianAccountStatus, acc GuardianAcc
 
 		st.TotalHarvests++
 		st.TotalHarvestCredits += credit
-		st.Action = "harvest_and_depart"
+		st.Action = "harvest"
 		st.LastActionAt = time.Now()
 		st.ActionDetail = fmt.Sprintf("收割 +%d 积分", credit)
 
 		// 立即重新派出咖啡馆旅行
 		newSt, departErr := g.client.DepartTravel(cred, 1)
+		if departErr != nil {
+			st.LastError = "自动再次派遣旅行失败: " + departErr.Error()
+			st.ActionDetail = fmt.Sprintf("收割 +%d 积分，再次派遣失败", credit)
+			if g.cfg.OnNote != nil {
+				g.cfg.OnNote("bad", fmt.Sprintf("%s猫咪旅行归来，自动收割 +%d 积分，但再次派遣失败：%v",
+					guardianNotePrefix(acc, multi, "🐱 [旅行守护者] "), credit, departErr))
+			}
+			return g.cfg.MinInterval + jitterSeconds(10, 20)
+		}
+		st.Action = "harvest_and_depart"
 		locName := "咖啡馆"
 		remSeconds := int64(1800)
-		if departErr == nil && newSt != nil {
+		if newSt != nil {
 			if newSt.Location != nil {
 				locName = newSt.Location.Name
 			}

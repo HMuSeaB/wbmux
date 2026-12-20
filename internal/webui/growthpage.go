@@ -196,53 +196,19 @@ func (s *Server) AutoSimulateIntlActive(model string) (any, error) {
 	if len(accounts) == 0 {
 		// 账号池为空时退回桌面端当前国际凭据（旧单账号路径），
 		// 同样走预留 + 成功后标记，今日已完成不重复发起。
-		c, cerr := s.intlCred(s.probe())
-		if cerr != nil || strings.TrimSpace(c.Token) == "" {
+		res, sim, ok := s.simulateIntlDesktopCredential(model)
+		if !ok {
 			return nil, ErrNoIntlCred
 		}
-		today := time.Now().Format("2006-01-02")
-		alreadyDone, release := usage.ReserveIntlSimAccount("", c.UID, today, true)
-		if alreadyDone {
-			out := &growth.SimulateResult{
-				OK:                true,
-				ReportMessage:     "今日已完成模拟活跃，无需重复执行",
-				NextDayRewardNote: "模拟对话已完成，次日官方跑批自动发放 +30 积分。",
-			}
-			if rec := usage.ReadIntlSimRecord(); rec != nil {
-				out.Model = rec.Model
-				out.DurationMs = rec.DurationMs
-				out.TTFTMs = rec.TTFTMs
-				out.Reply = rec.Reply
-			}
-			return out, nil
+		if res.Skipped != "" {
+			return sim, nil
 		}
-		defer release()
-		var candidates []string
-		if m := strings.TrimSpace(model); m != "" {
-			candidates = append(candidates, m)
+		if res.Err != "" {
+			return nil, errors.New(res.Err)
 		}
-		client := growth.NewClient(s.upstreamBase())
-		sim, serr := client.SimulateIntlActive(credential.Credential{Token: c.Token, UID: c.UID}, candidates...)
-		if serr != nil {
-			return nil, serr
+		if !res.OK || sim == nil {
+			return nil, errors.New("模拟活跃失败")
 		}
-		usage.MarkIntlSimDay(today)
-		usage.SaveIntlSimRecord(usage.IntlSimRecord{
-			At:         time.Now().Format("2006-01-02 15:04:05"),
-			Model:      sim.Model,
-			DurationMs: sim.DurationMs,
-			TTFTMs:     sim.TTFTMs,
-			Reply:      sim.Reply,
-			ReportNote: sim.ReportMessage,
-			CreditNote: sim.NextDayRewardNote,
-		})
-		usage.InvalidateLiveCache(variant.Intl)
-		s.note(ProxyLogEntry{
-			Level: "info",
-			Model: sim.Model,
-			Text: fmt.Sprintf("已成功模拟国际端今日活跃对话 (模型: %s, 耗时 %dms, 首字 %dms) · 次日跑批自动发放 +30 积分",
-				sim.Model, sim.DurationMs, sim.TTFTMs),
-		})
 		return sim, nil
 	}
 	acc := accounts[0]

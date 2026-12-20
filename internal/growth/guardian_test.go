@@ -340,3 +340,69 @@ func TestGuardianDailySweepMarksOnlyAfterSuccess(t *testing.T) {
 		t.Errorf("今日已扫荡不应重复执行: %d -> %d", callsAfterSuccess, taskCalls.Load())
 	}
 }
+
+func TestTravelGuardian_ArrivedDepartFailureRecorded(t *testing.T) {
+	var departCalls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/activity/growth/buddy/travel/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "OK",
+				"data": map[string]any{
+					"state": "arrived", "buddy_id": 1001,
+					"arrive_at": time.Now().Unix(), "server_now": time.Now().Unix(),
+				},
+			})
+		case "/activity/growth/buddy/travel/claim":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "OK",
+				"data": map[string]any{"reward_credit": 8},
+			})
+		case "/activity/growth/buddy/travel/depart":
+			departCalls.Add(1)
+			http.Error(w, "upstream down", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var noteLevels, noteTexts []string
+	g := NewTravelGuardian(GuardianConfig{
+		Endpoint: ts.URL,
+		CredGetter: func() (credential.Credential, error) {
+			return credential.Credential{Token: "tok", UID: "uid"}, nil
+		},
+		OnNote: func(level, text string) {
+			noteLevels = append(noteLevels, level)
+			noteTexts = append(noteTexts, text)
+		},
+		MinInterval: 10 * time.Millisecond,
+		MaxInterval: 100 * time.Millisecond,
+	})
+	g.checkOnce(context.Background())
+
+	st := g.GetStatus()
+	if st.TotalHarvests != 1 || st.TotalHarvestCredits != 8 {
+		t.Fatalf("收割成功应照常计入统计: %+v", st)
+	}
+	if departCalls.Load() != 1 {
+		t.Fatalf("到站后应尝试再次派遣，得到 %d 次", departCalls.Load())
+	}
+	if st.LastError == "" || !strings.Contains(st.LastError, "再次派遣") {
+		t.Errorf("再次派遣失败应写入 LastError: %q", st.LastError)
+	}
+	if len(st.Accounts) != 1 || st.Accounts[0].Action != "harvest" || !strings.Contains(st.Accounts[0].ActionDetail, "再次派遣失败") {
+		t.Errorf("失败动作不应记为 harvest_and_depart 成功: %+v", st.Accounts)
+	}
+	for i, text := range noteTexts {
+		if strings.Contains(text, "已再次启程") {
+			t.Errorf("派遣失败时不应提示已启程: %s", text)
+		}
+		if noteLevels[i] == "bad" && strings.Contains(text, "再次派遣失败") {
+			return
+		}
+	}
+	t.Errorf("派遣失败应通过 OnNote(bad) 报错，得到 levels=%v texts=%v", noteLevels, noteTexts)
+}

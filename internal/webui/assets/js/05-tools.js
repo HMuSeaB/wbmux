@@ -692,6 +692,8 @@
   // 与 checkinLast 的区别：后者是**结果**（失败时为 null），前者是**事实**。
   // 分开记才能做到"失败也不重发"。
   var checkinAsked = false;
+  var autoCheckinEnabled = null;
+  var autoCheckinTogglePending = null;
 
   function checkinBusy(on) {
     checkinBusyFlag = on;
@@ -859,6 +861,22 @@
     }
   }
 
+  // 自动签到关闭时的页面说明：不查状态、不领取，但保留手动"刷新状态"入口。
+  function renderCheckinDisabled() {
+    var box = document.getElementById("checkin-body");
+    if (box) {
+      clear(box);
+      box.appendChild(el("div", { class: "note",
+        text: "自动签到已关闭：启动时不会查询签到状态，也不会自动领取。打开上方「打开界面时自动签到」可恢复；也可以点「刷新状态」手动查看、手动领取。" }));
+    }
+    var badge = document.getElementById("nav-checkin-badge");
+    if (badge) {
+      badge.textContent = "已关闭";
+      badge.className = "nav-badge";
+    }
+    checkinBusy(false);
+  }
+
   // 两种情况都照常签，区别只在提示语：打开界面时用户可能压根没在看这一页，
   // 得在页面上留一句"刚才是自动签的"，免得他以为要手动补一次。
   function loadCheckin(atBoot) {
@@ -866,44 +884,52 @@
     if (!box) return;
     if (checkinAsked) return;
     checkinAsked = true;
-    if (atBoot) loadMultiCheckin(true);
-    loadAutoCheckinToggle();
     clear(box);
     box.appendChild(el("div", { class: "hint" },
       [el("span", { class: "spinner" }), "正在检查今天的签到…"]));
     checkinBusy(true);
 
-    api("/api/checkin/auto", { method: "POST" })
-      .then(function (data) {
-        var st = data.status || {};
-        if (data.skipped && /already|已签|已领/.test(data.skipped + (data.note || ""))) {
-          st.todayCheckedIn = true;
-        }
-        if (data.result && (data.result.alreadyCheckedIn || data.result.credit > 0)) {
-          st.todayCheckedIn = true;
-          if (data.result.streakDays > 0) st.streakDays = data.result.streakDays;
-        }
-        checkinLast = { side: data.side, label: data.label, status: st, skipped: data.skipped, note: data.note, result: data.result };
-        updateCheckinBadge(data);
-        renderAutoNote(data, atBoot);
-        updateUsageCheckinWidget();
-        if (data.status) {
-          renderCheckin(checkinLast);
-        } else {
-          clear(box);
-          box.appendChild(el("div", { class: "note warn",
-            text: data.note || "没读到签到状态。" }));
-          refreshCheckinButtons();
-        }
-      })
-      .catch(function (e) {
+    // 先读本地开关：关闭时启动阶段连自动查询都不发，更不能领。
+    loadAutoCheckinToggle().then(function (enabled) {
+      if (!enabled) {
         checkinLast = null;
-        updateCheckinBadge(null);
-        updateUsageCheckinWidget();
-        clear(box);
-        box.appendChild(el("div", { class: "note bad", text: "自动签到失败：" + e.message }));
-      })
-      .then(function () { checkinBusy(false); });
+        renderCheckinDisabled();
+        if (atBoot) renderMultiCheckinDisabled();
+        return;
+      }
+      if (atBoot) loadMultiCheckin(true);
+      return api("/api/checkin/auto", { method: "POST" })
+        .then(function (data) {
+          var st = data.status || {};
+          if (data.skipped && /already|已签|已领/.test(data.skipped + (data.note || ""))) {
+            st.todayCheckedIn = true;
+          }
+          if (data.result && (data.result.alreadyCheckedIn || data.result.credit > 0)) {
+            st.todayCheckedIn = true;
+            if (data.result.streakDays > 0) st.streakDays = data.result.streakDays;
+          }
+          checkinLast = { side: data.side, label: data.label, status: st, skipped: data.skipped, note: data.note, result: data.result };
+          updateCheckinBadge(data);
+          renderAutoNote(data, atBoot);
+          updateUsageCheckinWidget();
+          if (data.status) {
+            renderCheckin(checkinLast);
+          } else {
+            clear(box);
+            box.appendChild(el("div", { class: "note warn",
+              text: data.note || "没读到签到状态。" }));
+            refreshCheckinButtons();
+          }
+        })
+        .catch(function (e) {
+          checkinLast = null;
+          updateCheckinBadge(null);
+          updateUsageCheckinWidget();
+          clear(box);
+          box.appendChild(el("div", { class: "note bad", text: "自动签到失败：" + e.message }));
+        })
+        .then(function () { checkinBusy(false); });
+    });
   }
 
   // renderAutoNote 把"这次自动签到做了什么"明说出来。
@@ -1107,12 +1133,22 @@
       .then(function () { checkinBusy(false); });
   }
 
-  function loadAutoCheckinToggle() {
+  function loadAutoCheckinToggle(force) {
     var cb = document.getElementById("chk-checkin-auto");
-    if (!cb) return;
-    api("/api/checkin/auto-toggle")
-      .then(function (d) { cb.checked = !!d.enabled; })
-      .catch(function () { cb.checked = true; });  // 读不到就按默认（开）
+    if (!force && autoCheckinEnabled !== null) {
+      if (cb) cb.checked = autoCheckinEnabled;
+      return Promise.resolve(autoCheckinEnabled);
+    }
+    if (!force && autoCheckinTogglePending) return autoCheckinTogglePending;
+    autoCheckinTogglePending = api("/api/checkin/auto-toggle")
+      .then(function (d) { autoCheckinEnabled = !!d.enabled; })
+      .catch(function () { autoCheckinEnabled = true; })  // 读不到就按默认（开）
+      .then(function () {
+        autoCheckinTogglePending = null;
+        if (cb) cb.checked = autoCheckinEnabled;
+        return autoCheckinEnabled;
+      });
+    return autoCheckinTogglePending;
   }
 
   function renderCheckin(data) {
@@ -1300,12 +1336,29 @@
     syncMultiCheckinButtons();
   }
 
-  function loadMultiCheckin(atBoot) {
+  function renderMultiCheckinDisabled() {
+    var box = document.getElementById("multi-checkin-body");
+    if (!box) return;
+    clear(box);
+    box.appendChild(el("div", { class: "note",
+      text: "自动签到已关闭：启动时不会自动查询或领取多账号签到。打开上方「打开界面时自动签到」可恢复；也可以点「刷新」手动只读查看。" }));
+    syncMultiCheckinButtons();
+  }
+
+  function loadMultiCheckin(atBoot, force) {
     var box = document.getElementById("multi-checkin-body");
     if (!box) return;
     if (multiCheckinBusyFlag) return;
-    if (!atBoot && multiCheckinData && box.childNodes.length) {
+    if (!atBoot && !force && multiCheckinData && box.childNodes.length) {
       renderMultiCheckin(multiCheckinData);
+      return;
+    }
+    if (!force && autoCheckinEnabled === null) {
+      loadAutoCheckinToggle().then(function () { loadMultiCheckin(atBoot, force); });
+      return;
+    }
+    if (!force && autoCheckinEnabled === false) {
+      renderMultiCheckinDisabled();
       return;
     }
     setMultiCheckinBusy(true);
@@ -1337,7 +1390,8 @@
   function refreshMultiCheckin() {
     if (multiCheckinBusyFlag) return;
     multiCheckinData = null;
-    loadMultiCheckin(false);
+    // 用户亲手点刷新：即使自动签到关闭，也允许一次只读状态查询。
+    loadMultiCheckin(false, true);
   }
 
   function collectMultiCheckinRefs() {

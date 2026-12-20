@@ -251,15 +251,97 @@ func (s *Server) simulateIntlAccounts(ctx context.Context, accounts []credential
 	return out
 }
 
+// simulateIntlDesktopCredential 用桌面端当前国际凭据跑一次模拟活跃。
+// 仅在账号池为空时作为回退路径；同样先拿预留位，成功后才标记，失败不落日期。
+// 返回的 bool 表示桌面上是否存在可用的国际凭据。
+func (s *Server) simulateIntlDesktopCredential(model string) (intlActiveResult, *growth.SimulateResult, bool) {
+	today := time.Now().Format("2006-01-02")
+	c, cerr := s.intlCred(s.probe())
+	if cerr != nil || strings.TrimSpace(c.Token) == "" {
+		return intlActiveResult{}, nil, false
+	}
+	res := intlActiveResult{
+		Side:     string(variant.Intl),
+		ID:       "desktop",
+		UID:      c.UID,
+		Nickname: "当前国际账号",
+	}
+	alreadyDone, release := usage.ReserveIntlSimAccount("", c.UID, today, true)
+	if alreadyDone {
+		out := &growth.SimulateResult{
+			OK:                true,
+			ReportMessage:     "今日已完成模拟活跃，无需重复执行",
+			NextDayRewardNote: "模拟对话已完成，次日官方跑批自动发放 +30 积分。",
+		}
+		if rec := usage.ReadIntlSimRecord(); rec != nil {
+			out.Model = rec.Model
+			out.DurationMs = rec.DurationMs
+			out.TTFTMs = rec.TTFTMs
+			out.Reply = rec.Reply
+		}
+		res.OK = true
+		res.Skipped = "already"
+		res.SimulatedToday = true
+		res.LastSimDay = today
+		res.ReportNote = out.ReportMessage
+		res.CreditNote = out.NextDayRewardNote
+		return res, out, true
+	}
+	defer release()
+
+	var candidates []string
+	if m := strings.TrimSpace(model); m != "" {
+		candidates = append(candidates, m)
+	}
+	client := growth.NewClient(s.upstreamBase())
+	sim, serr := client.SimulateIntlActive(credential.Credential{Token: c.Token, UID: c.UID}, candidates...)
+	if serr != nil {
+		res.Err = serr.Error()
+		return res, nil, true
+	}
+	usage.MarkIntlSimDay(today)
+	usage.SaveIntlSimRecord(usage.IntlSimRecord{
+		At:         time.Now().Format("2006-01-02 15:04:05"),
+		Model:      sim.Model,
+		DurationMs: sim.DurationMs,
+		TTFTMs:     sim.TTFTMs,
+		Reply:      sim.Reply,
+		ReportNote: sim.ReportMessage,
+		CreditNote: sim.NextDayRewardNote,
+	})
+	usage.InvalidateLiveCache(variant.Intl)
+	s.note(ProxyLogEntry{
+		Level: "info",
+		Model: sim.Model,
+		Text: fmt.Sprintf("已成功模拟国际端今日活跃对话 (模型: %s, 耗时 %dms, 首字 %dms) · 次日跑批自动发放 +30 积分",
+			sim.Model, sim.DurationMs, sim.TTFTMs),
+	})
+	res.OK = true
+	res.Model = sim.Model
+	res.DurationMs = sim.DurationMs
+	res.TTFTMs = sim.TTFTMs
+	res.Reply = sim.Reply
+	res.ReportNote = sim.ReportMessage
+	res.CreditNote = sim.NextDayRewardNote
+	res.SimulatedToday = true
+	res.LastSimDay = today
+	return res, sim, true
+}
+
 // AutoSimulateIntlAccounts 为账号池里所有国际版账号执行一次“今日模拟活跃”，
-// 今日已完成的账号跳过。定时任务与界面“全部模拟”共用这份逻辑。
+// 今日已完成的账号跳过；账号池为空时退回桌面端当前国际凭据。
+// 定时任务与界面“全部模拟”共用这份逻辑。
 func (s *Server) AutoSimulateIntlAccounts(model string) ([]intlActiveResult, error) {
 	accounts, err := credential.ListAccounts(s.probe(), variant.Intl)
 	if err != nil {
 		return nil, err
 	}
 	if len(accounts) == 0 {
-		return nil, ErrNoIntlCred
+		res, _, ok := s.simulateIntlDesktopCredential(model)
+		if !ok {
+			return nil, ErrNoIntlCred
+		}
+		return []intlActiveResult{res}, nil
 	}
 	return s.simulateIntlAccounts(context.Background(), accounts, model, true), nil
 }
@@ -360,11 +442,9 @@ func (s *Server) handleIntlActivitySimulate(w http.ResponseWriter, r *http.Reque
 	}
 
 	var jobs []credential.Account
-	skipAlready := false
 	switch {
 	case req.All:
 		jobs = allAccounts
-		skipAlready = true
 	case len(req.Accounts) > 0:
 		seen := make(map[string]bool)
 		for _, ref := range req.Accounts {
@@ -392,7 +472,9 @@ func (s *Server) handleIntlActivitySimulate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	results := s.simulateIntlAccounts(r.Context(), jobs, req.Model, skipAlready)
+	// 无论“全部”还是手动勾选/指定单个账号，今日已成功完成的都只回显跳过，
+	// 不再发起真实会话；失败账号未落日期，自然会在下一次手动或定时重试。
+	results := s.simulateIntlAccounts(r.Context(), jobs, req.Model, true)
 	ok, skipped, failed, note := summarizeIntlActiveResults(results)
 	if ok > 0 {
 		s.logf("国际版多账号模拟活跃：%s", note)

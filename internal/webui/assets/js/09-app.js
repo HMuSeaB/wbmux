@@ -244,12 +244,6 @@
       simulateIntlAccounts({ all: true });
     });
   }
-  var btnIntlActiveAdd = document.getElementById("btn-intl-active-add-account");
-  if (btnIntlActiveAdd) {
-    btnIntlActiveAdd.addEventListener("click", function () {
-      showTokenImportModal("intl", false, function () { loadIntlActivity(); });
-    });
-  }
   var chkIntlActiveAll = document.getElementById("chk-intl-active-select-all");
   if (chkIntlActiveAll) {
     chkIntlActiveAll.addEventListener("change", function () {
@@ -266,11 +260,12 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled: on })
     }).then(function () {
+      autoCheckinEnabled = on;
       toast(on ? "已打开自动签到" : "已关闭自动签到", "ok");
       if (box) {
         clear(box);
         box.appendChild(el("div", { class: "note",
-          text: on ? "下次打开这一页会自动签到。" : "已关闭：这一页不会再自动领，只显示状态。" }));
+          text: on ? "下次打开这一页会自动签到。" : "已关闭：下次打开界面不会自动查询或领取签到；页内仍可手动刷新状态。" }));
       }
     }).catch(function (e) {
       toast("保存失败：" + e.message, "bad");
