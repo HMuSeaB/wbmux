@@ -320,7 +320,7 @@ func New(opts Options) (*Server, error) {
 				Text:  text,
 			})
 		},
-		AutoDailySweep: false,
+		AutoDailySweep: true,
 	})
 	return srv, nil
 }
