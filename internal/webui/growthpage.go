@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/growth"
@@ -169,14 +170,98 @@ func (s *Server) handleGrowthIntlSimulateActive(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	writeErr(w, http.StatusForbidden, errSimulationDisabled.Error())
+	res, err := s.AutoSimulateIntlActive(req.Model)
+	if err != nil {
+		if errors.Is(err, ErrNoIntlCred) {
+			writeErr(w, http.StatusNotFound, "未配置国际版账号凭证，请先登录国际版账号")
+			return
+		}
+		s.note(ProxyLogEntry{Level: "bad", Text: "国际版模拟活跃对话失败: " + err.Error()})
+		writeErr(w, http.StatusBadGateway, "模拟活跃对话失败: "+err.Error())
+		return
+	}
+	writeJSON(w, res)
 }
 
-var errSimulationDisabled = errors.New("模拟活跃已停用；不会发起会话、上报或扣费。")
 var ErrNoIntlCred = errors.New("未配置国际版账号凭证")
 
-// Compatible with older callers, without reading credentials or opening a conversation.
-func (s *Server) AutoSimulateIntlActive(model string) (any, error) { return nil, errSimulationDisabled }
+// AutoSimulateIntlActive 为当前主国际账号（无主账号时取账号池第一个）
+// 触发一次模拟活跃对话。HTTP 接口与旧调用方共用；走 simulateIntlAccount 的
+// per-account 预留，今日已完成或与定时任务撞车时不重复发起真实会话。
+func (s *Server) AutoSimulateIntlActive(model string) (any, error) {
+	accounts, err := credential.ListAccounts(s.probe(), variant.Intl)
+	if err != nil {
+		return nil, err
+	}
+	if len(accounts) == 0 {
+		// 账号池为空时退回桌面端当前国际凭据（旧单账号路径），
+		// 同样走预留 + 成功后标记，今日已完成不重复发起。
+		res, sim, ok := s.simulateIntlDesktopCredential(model)
+		if !ok {
+			return nil, ErrNoIntlCred
+		}
+		if res.Skipped != "" {
+			return sim, nil
+		}
+		if res.Err != "" {
+			return nil, errors.New(res.Err)
+		}
+		if !res.OK || sim == nil {
+			return nil, errors.New("模拟活跃失败")
+		}
+		return sim, nil
+	}
+	acc := accounts[0]
+	for _, a := range accounts {
+		if a.Active {
+			acc = a
+			break
+		}
+	}
+	res, sim := s.simulateIntlAccount(context.Background(), acc, model, true)
+	if res.Skipped != "" {
+		// 今日已完成：回显上次记录，不再发起会话。
+		out := &growth.SimulateResult{
+			OK:                true,
+			ReportMessage:     "今日已完成模拟活跃，无需重复执行",
+			NextDayRewardNote: "模拟对话已完成，次日官方跑批自动发放 +30 积分。",
+		}
+		if rec := usage.ReadIntlSimRecord(); rec != nil {
+			out.Model = rec.Model
+			out.DurationMs = rec.DurationMs
+			out.TTFTMs = rec.TTFTMs
+			out.Reply = rec.Reply
+			if rec.ReportNote != "" {
+				out.ReportMessage = rec.ReportNote
+			}
+			if rec.CreditNote != "" {
+				out.NextDayRewardNote = rec.CreditNote
+			}
+		}
+		return out, nil
+	}
+	if !res.OK || sim == nil {
+		if res.Err != "" {
+			return nil, errors.New(res.Err)
+		}
+		return nil, errors.New("模拟活跃失败")
+	}
+	if !acc.Active {
+		// simulateIntlAccount 只为 Active 账号写旧单账号状态；这里补齐面板回显。
+		today := time.Now().Format("2006-01-02")
+		usage.MarkIntlSimDay(today)
+		usage.SaveIntlSimRecord(usage.IntlSimRecord{
+			At:         time.Now().Format("2006-01-02 15:04:05"),
+			Model:      sim.Model,
+			DurationMs: sim.DurationMs,
+			TTFTMs:     sim.TTFTMs,
+			Reply:      sim.Reply,
+			ReportNote: sim.ReportMessage,
+			CreditNote: sim.NextDayRewardNote,
+		})
+	}
+	return sim, nil
+}
 
 type DomesticTasksResponse struct {
 	Tasks              []growth.GrowthTask        `json:"tasks"`

@@ -229,6 +229,51 @@
       showTokenImportModal("intl", false, function () { loadIntlActivity(); });
     });
   }
+  var btnIntlActiveSel = document.getElementById("btn-intl-active-simulate-selected");
+  if (btnIntlActiveSel) {
+    btnIntlActiveSel.addEventListener("click", function () {
+      var refs = collectIntlActiveRefs();
+      if (!refs.length) { toast("请先勾选要模拟活跃的国际账号", "bad"); return; }
+      simulateIntlAccounts({ accounts: refs });
+    });
+  }
+  var btnIntlActiveAll = document.getElementById("btn-intl-active-simulate-all");
+  if (btnIntlActiveAll) {
+    btnIntlActiveAll.addEventListener("click", function () {
+      if (!confirm("为账号池里全部国际账号模拟今日活跃对话？（今日已完成的会自动跳过）")) return;
+      simulateIntlAccounts({ all: true });
+    });
+  }
+  var chkIntlActiveAll = document.getElementById("chk-intl-active-select-all");
+  if (chkIntlActiveAll) {
+    chkIntlActiveAll.addEventListener("change", function () {
+      var on = !!this.checked;
+      document.querySelectorAll(".intl-active-cb").forEach(function (cb) { cb.checked = on; });
+      syncIntlActiveButtons();
+    });
+  }
+  document.getElementById("chk-checkin-auto").addEventListener("change", function () {
+    var box = document.getElementById("checkin-auto-note");
+    var on = this.checked;
+    api("/api/checkin/auto-toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: on })
+    }).then(function () {
+      autoCheckinEnabled = on;
+      toast(on ? "已打开自动签到" : "已关闭自动签到", "ok");
+      if (box) {
+        clear(box);
+        box.appendChild(el("div", { class: "note",
+          text: on ? "下次打开这一页会自动签到。" : "已关闭：下次打开界面不会自动查询或领取签到；页内仍可手动刷新状态。" }));
+      }
+    }).catch(function (e) {
+      toast("保存失败：" + e.message, "bad");
+      // 存失败就把勾还原，别让界面显示一个并不生效的状态。
+      document.getElementById("chk-checkin-auto").checked = !on;
+    });
+  });
+
   // 客户端自动更新开关与自定义路径
   document.getElementById("chk-client-update").addEventListener("change", function () {
     var cb = this;
@@ -389,7 +434,7 @@
     // 异步拉取模型连通性雷达快照
     loadModelRadar(true);
 
-    // Startup shows status without claiming rewards.
+    // 每日签到在打开界面时就跑：只在今天还没签时才领（判断在服务端），签完明说。
     loadCheckin(true);
 
     document.getElementById("btn-mig-scan").disabled = !(migFrom && migTo);
@@ -618,15 +663,14 @@
     var btnDismiss = el("button", { class: "ghost", text: "稍后再说", onclick: closeModal });
     var btnStartDownload = el("button", {
       class: "primary",
-      style: "font-weight:600",
       text: "⚡ 立即开始下载并更新"
     });
 
     // 下载中/下载后操作按钮
     var btnCancel = el("button", { class: "ghost", style: "display:none", text: "后台运行", onclick: closeModal });
     var btnQuitRestart = el("button", {
-      class: "primary ok",
-      style: "display:none;font-weight:600",
+      class: "primary",
+      style: "display:none",
       text: "⚡ 退出以完成更新",
       onclick: function () {
         btnQuitRestart.disabled = true;

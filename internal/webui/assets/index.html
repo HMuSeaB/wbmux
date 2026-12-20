@@ -125,8 +125,7 @@
             <svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>
             重启客户端生效
           </button>
-          <span class="hint">仅查询模型清单；已停用可能扣费的探针。</span>
-          <details class="hero-more">
+                    <details class="hero-more">
             <summary>更多操作</summary>
             <div class="hero-more-body">
               <button class="ghost" id="btn-inject-cn-intl" title="把国内端专属模型（MiniMax、GLM-5.1、Kimi、DeepSeek 等）反向注入到国际客户端（~/.workbuddy-ai/models.json）">
@@ -141,14 +140,13 @@
           </details>
           <span class="hint" id="usage-note" style="margin:0"></span>
         </div>
-        <div id="probe-body" style="margin-top:10px"></div>
       </div>
 
   <section id="usage-sec">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
       <h2 style="margin:0"><svg class="ico-sm" aria-hidden="true"><use href="#i-gauge"/></svg>额度与计费</h2>
       <div style="display:flex;gap:8px;align-items:center">
-        <button class="ghost" id="btn-export-cred" style="padding:4px 10px;font-size:12px;color:var(--accent);border-color:rgba(var(--accent-rgb),0.35)" title="安全导出/备份国际版凭据 (Token / 灾备 JSON 备份)">
+        <button class="ghost" id="btn-export-cred" style="padding:4px 10px;font-size:12px" title="安全导出/备份国际版凭据 (Token / 灾备 JSON 备份)">
           <svg class="ico ico-sm" aria-hidden="true"><use href="#i-down"/></svg> 导出国际版凭据
         </button>
         <button class="ghost" id="btn-usage-scan" style="padding:4px 10px;font-size:12px"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>刷新额度</button>
@@ -279,8 +277,8 @@
             </span>
             <div style="display:flex;align-items:center;gap:6px" id="gw-trend-scope-group">
               <span style="font-size:11px;color:var(--ink-3);margin-right:4px">● 持久化归档在 ~/.wbmux</span>
-              <button class="ghost compact active" id="btn-trend-all" style="font-size:11px;padding:3px 9px">7 日全貌</button>
-              <button class="ghost compact" id="btn-trend-today" style="font-size:11px;padding:3px 9px">仅看今日</button>
+              <button class="ghost compact active" id="btn-trend-all">7 日全貌</button>
+              <button class="ghost compact" id="btn-trend-today">仅看今日</button>
             </div>
           </div>
 
@@ -332,7 +330,7 @@
               <span class="card-sub" id="gw-table-status-label">就绪</span>
               <!-- 导出下拉组件 -->
               <div class="gw-export-dropdown">
-                <button id="btn-gw-export" class="ghost compact" style="font-size:11px;padding:2px 8px;border-radius:4px" title="导出网关审计流水与统计数据">
+                <button id="btn-gw-export" class="ghost compact" title="导出网关审计流水与统计数据">
                   <svg class="ico ico-sm" aria-hidden="true"><use href="#i-download"/></svg>导出数据 ▾
                 </button>
                 <div id="gw-export-menu" class="gw-export-menu">
@@ -347,7 +345,7 @@
                   </button>
                 </div>
               </div>
-              <button id="btn-gw-clear-table" class="ghost danger compact" style="font-size:11px;padding:2px 8px;border-radius:4px" title="清空全部网关调用流水"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-trash"/></svg>清空</button>
+              <button id="btn-gw-clear-table" class="ghost danger compact" title="清空全部网关调用流水"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-trash"/></svg>清空</button>
             </div>
           </div>
 
@@ -511,7 +509,7 @@
         </p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-        <button id="btn-smart-both" class="primary" style="padding:8px 16px;font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,0.25);">
+        <button id="btn-smart-both" class="primary" style="padding:8px 16px;font-size:13px">
           <svg class="ico ico-sm" aria-hidden="true"><use href="#i-play"/></svg>
           <span id="btn-smart-both-label">⚡ 智能自适应双开</span>
         </button>
@@ -658,10 +656,10 @@
         <div class="client-path-group">
           <svg class="ico-sm" style="color:var(--ink-3);flex:none;opacity:0.75" aria-hidden="true"><use href="#i-folder"/></svg>
           <input type="text" id="ipt-custom-client-path" placeholder="例如：D:\Tools\WorkBuddy\.workbuddy 或 C:\...\app-config.json" autocomplete="off" spellcheck="false">
-          <button id="btn-save-custom-client-path" class="btn-save" title="保存自定义路径并立即更新防护策略">
+          <button id="btn-save-custom-client-path" class="primary" title="保存自定义路径并立即更新防护策略">
             <svg class="ico-sm" style="width:13px;height:13px" aria-hidden="true"><use href="#i-check"/></svg>保存并应用
           </button>
-          <button id="btn-clear-custom-client-path" class="btn-clear" title="清空自定义路径并恢复自动探测">
+          <button id="btn-clear-custom-client-path" class="ghost" title="清空自定义路径并恢复自动探测">
             清空
           </button>
         </div>
@@ -685,10 +683,10 @@
       <div class="client-path-group" style="margin-top:10px">
         <svg class="ico-sm" style="color:var(--ink-3);flex:none;opacity:0.75" aria-hidden="true"><use href="#i-folder"/></svg>
         <input type="text" id="ipt-update-pkg" placeholder="安装包路径或 app.asar，例如 D:\4rchive\_wbpkg\WorkBuddy-5.9.3.exe" autocomplete="off" spellcheck="false">
-        <button id="btn-update-inspect" class="btn-save" title="扫描该路径所在目录里的安装包与 asar">
+        <button id="btn-update-inspect" class="primary" title="扫描该路径所在目录里的安装包与 asar">
           <svg class="ico-sm" style="width:13px;height:13px" aria-hidden="true"><use href="#i-scan"/></svg>扫描目录
         </button>
-        <button id="btn-update-unpack" class="btn-save" title="解包（需要 7-Zip）并与已装版本对比">
+        <button id="btn-update-unpack" class="primary" title="解包（需要 7-Zip）并与已装版本对比">
           <svg class="ico-sm" style="width:13px;height:13px" aria-hidden="true"><use href="#i-box"/></svg>解包并对比
         </button>
       </div>
@@ -838,7 +836,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
           <h2><svg class="ico-sm" aria-hidden="true" style="color:#ffd700"><use href="#i-gift"/></svg>成长任务与福利加速中心</h2>
           <div style="display:flex;align-items:center;gap:8px">
-            <button class="ghost" id="btn-growth-header-web" style="font-size:12px;padding:3px 10px;border-radius:12px;border:1px solid rgba(255,255,255,0.15);display:inline-flex;align-items:center;gap:5px" title="在系统默认浏览器中打开腾讯 WorkBuddy 官方网页端与成长中心">
+            <button class="ghost compact" id="btn-growth-header-web" title="在系统默认浏览器中打开腾讯 WorkBuddy 官方网页端与成长中心">
               🌐 打开官方网页 ↗
             </button>
             <span class="hero-badge" style="background:rgba(235,178,58,0.18);color:#ffd700;border:1px solid rgba(235,178,58,0.3)">
@@ -883,7 +881,7 @@
               <div style="font-size:11.5px;color:var(--ink-2);margin-top:2px" id="growth-comp-desc">发现官方服务波动故障限时补偿包，请在截止日前领取入账。</div>
             </div>
           </div>
-          <button class="primary" id="btn-growth-comp-claim" style="background:#ebb23a;color:#111;font-weight:600;border:none">
+          <button class="primary" id="btn-growth-comp-claim">
             一键直领到账
           </button>
         </div>
@@ -918,11 +916,11 @@
           </div>
 
           <div class="row" style="margin-top:16px;gap:10px;flex-wrap:wrap">
-            <button class="primary" id="btn-growth-claim-all" style="background:linear-gradient(135deg, #10b981 0%, #059669 100%);color:#fff;font-weight:650;border:none;box-shadow:0 2px 14px rgba(16,185,129,0.35);display:inline-flex;align-items:center;gap:6px" hidden>
+            <button class="primary" id="btn-growth-claim-all" hidden>
               <svg class="ico ico-sm" aria-hidden="true"><use href="#i-check"/></svg>
               <span id="btn-growth-claim-all-text">🎁 一键领取全部待领奖励</span>
             </button>
-            <button class="primary" id="btn-growth-sweep" style="background:linear-gradient(135deg, #ebb23a 0%, #d49520 100%);color:#0b0c0e;font-weight:650;border:none;box-shadow:0 2px 10px rgba(235,178,58,0.3)">
+            <button class="primary" id="btn-growth-sweep">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#i-play"/></svg>
               ⚡ 一键自动扫荡全部待办并领奖
             </button>
@@ -979,7 +977,7 @@
                 <button type="button" id="btn-buddy-open-1" class="ghost" style="padding:4px 10px;font-size:11.5px;display:inline-flex;align-items:center;gap:4px">
                   🎁 开 1 次盲盒 (10能量)
                 </button>
-                <button type="button" id="btn-buddy-open-all" class="ghost" style="padding:4px 10px;font-size:11.5px;color:#ebb23a;border-color:rgba(235,178,58,0.4)">
+                <button type="button" id="btn-buddy-open-all" class="ghost compact">
                   ⚡ 一键开尽全部盲盒
                 </button>
               </div>
@@ -994,10 +992,10 @@
                 <span id="buddy-travel-status" class="growth-task-tag" style="background:rgba(59,130,246,0.15);color:#60a5fa">查询中…</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
-                <button type="button" id="btn-buddy-travel-action" class="primary" style="padding:4px 12px;font-size:11.5px;font-weight:600">
+                <button type="button" id="btn-buddy-travel-action" class="primary" style="padding:4px 12px;font-size:11.5px">
                   ✈️ 自动打理旅行
                 </button>
-                <span id="growth-guardian-badge" class="growth-task-tag" style="background:rgba(34,197,94,0.12);color:#22c55e;font-size:11px" title="后台只读巡检，不自动派遣、领取或扫荡">
+                <span id="growth-guardian-badge" class="growth-task-tag" style="background:rgba(34,197,94,0.12);color:#22c55e;font-size:11px" title="后台全天候自适应守护运行中：到站自动收割积分并再次出发，每日首次登录自动静默扫荡">
                   🟢 后台自动收割中
                 </span>
               </div>
@@ -1056,12 +1054,19 @@
       签到目前只在国内侧开放，国际侧接口在、活动没开。
     </p>
     <p class="sub">
-      打开 wbmux 仅查询今日签到状态。领取积分需要手动点击。
+      <strong>打开 wbmux 就自动签了</strong>，不用切到这一页——先查状态，
+      只有今天还没签才领；已签过就只记下状态、不再重复领。
+      这一页是给你看结果的：今天签没签、连了几天、还剩多少。
     </p>
     <div class="row" style="margin-top:14px">
       <button id="btn-checkin-refresh">刷新状态</button>
       <button class="primary" id="btn-checkin-claim" disabled>领取今日积分</button>
+      <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="chk-checkin-auto" style="margin:0">
+        打开界面时自动签到
+      </label>
     </div>
+    <div id="checkin-auto-note" style="margin-top:10px"></div>
     <div id="checkin-body" style="margin-top:14px"></div>
   </section>
   <section style="margin-top:24px">
@@ -1071,7 +1076,9 @@
       已签过的账号按幂等成功处理，不会重复领。国际版账号只显示状态（国际版没有每日签到活动）。
     </p>
     <p class="sub">
-      打开界面只查询状态，不会替任何账号领取。可手动勾选要领取的账号。
+      打开 wbmux 时（若上方「打开界面时自动签到」已开启）会先查一遍所有国内账号，
+      <strong>只有今天还没签的才自动领取</strong>；关闭时启动阶段不查询也不领取。
+      也可在下方手动勾选账号后批量领取，或点「刷新账号签到状态」手动只读查看。
     </p>
     <div class="row" style="margin-top:12px">
       <button class="primary" id="btn-multi-checkin-add-account" title="添加一个国内版账号到多账号池（不抢占当前主账号）">＋ 添加国内账号</button>
@@ -1093,11 +1100,21 @@
       国际版（WorkBuddy / CodeBuddy International）不设静态签到接口，而是通过<strong>每日有效桌面问答会话</strong>核算活跃度。官方在次日凌晨跑批统一发放 <strong>+30 积分</strong>，并累计连续活跃进度（可阶梯兑换 50~150 积分）。
     </p>
     <p class="sub">
-      本页仅查询状态，不模拟活跃或发送测试会话。
+      如果你当天未通过客户端对话，或自选模型未走官方桌面链路，可在此<strong>完整跑一次模拟对话</strong>：后端将携带官方桌面身份头，自动动态匹配当前官方免积分模型（如 <code>hy4free</code> 等），完整走完流式交互并上报 6 项遥测事件闭环。自动任务会在每日 8:00 后为未完成的账号各模拟一次，今日已完成的自动跳过。
     </p>
     <div class="row" style="margin-top:14px">
+      <button class="primary" id="btn-intl-active-simulate-selected" disabled>
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-zap"/></svg> 模拟选中账号活跃 (+30 积分)
+      </button>
+      <button class="primary" id="btn-intl-active-simulate-all">
+        全部国际账号模拟 (+30 积分)
+      </button>
       <button id="btn-intl-active-refresh">刷新国际账号活跃状态</button>
       <button class="ghost" id="btn-intl-active-add-account" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
+      <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="chk-intl-active-select-all" style="margin:0">
+        全选国际账号
+      </label>
       <span class="hint" id="intl-active-hint" style="margin:0"></span>
     </div>
     <div id="intl-active-note" style="margin-top:10px"></div>
@@ -1105,8 +1122,14 @@
     <div id="intl-active-result" style="margin-top:12px" hidden></div>
   </section>
   <section>
-    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-clock"/></svg>签到与领取</h2>
-    <p class="sub">启动和刷新均不领取积分。旧版的自动签到设置不再生效。</p>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-clock"/></svg>自动签到的边界</h2>
+    <p class="sub">
+      自动签到会<strong>改账号状态</strong>（领积分、改连签天数），所以它的行为被限制得很死：
+      <strong>只在「今天还没签」时才领</strong>；已签过、没开活动、或者状态根本查不到，
+      都<strong>不会发出领取请求</strong>。判断放在服务端做，不靠页面自己算。
+      不想要自动的，把上方「打开界面时自动签到」的勾去掉：关闭后启动界面不会自动查询签到状态，
+      也不会自动领取；仍可在本页点「刷新状态」/「刷新」手动只读查看并手动领取。
+    </p>
   </section>
     </div>
     <div data-page="recycle" hidden>

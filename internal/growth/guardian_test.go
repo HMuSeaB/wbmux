@@ -92,8 +92,12 @@ func TestTravelGuardian_Decisions(t *testing.T) {
 			t.Fatalf("status not observed: %s", state)
 		}
 	}
-	if statusCalls.Load() != 3 || claimCalls.Load() != 0 || departCalls.Load() != 0 || guardian.GetStatus().TotalHarvests != 0 {
+	// arrived 自动收割+再派遣，idle 自动派遣，traveling 只等待。
+	if statusCalls.Load() != 3 || claimCalls.Load() != 1 || departCalls.Load() != 2 {
 		t.Fatalf("status=%d claim=%d depart=%d", statusCalls.Load(), claimCalls.Load(), departCalls.Load())
+	}
+	if st := guardian.GetStatus(); st.TotalHarvests != 1 || st.TotalHarvestCredits != 8 {
+		t.Fatalf("收割统计不对: %+v", st)
 	}
 }
 
@@ -244,7 +248,7 @@ func TestTravelGuardian_MultiAccounts(t *testing.T) {
 	if st.AccountCount != 2 || len(st.Accounts) != 2 {
 		t.Fatalf("守护器应记录 2 个账号，得到 %+v", st)
 	}
-	if st.TotalHarvests != 0 || st.TotalHarvestCredits != 0 {
+	if st.TotalHarvests != 1 || st.TotalHarvestCredits != 8 {
 		t.Errorf("聚合收割统计不对：%+v", st)
 	}
 	if st.LastState != "multi" {
@@ -255,37 +259,150 @@ func TestTravelGuardian_MultiAccounts(t *testing.T) {
 		byID[a.ID] = a
 	}
 	ga, gb := byID["acc_ga"], byID["acc_gb"]
-	if ga.Name != "守护甲" || ga.State != "arrived" || ga.Action != "" || ga.TotalHarvests != 0 || ga.TotalHarvestCredits != 0 {
+	if ga.Name != "守护甲" || ga.State != "arrived" || ga.Action != "harvest_and_depart" || ga.TotalHarvests != 1 || ga.TotalHarvestCredits != 8 {
 		t.Errorf("账号甲状态不对：%+v", ga)
 	}
-	if gb.Name != "守护乙" || gb.State != "idle" || gb.Action != "" || gb.TotalHarvests != 0 {
+	if gb.Name != "守护乙" || gb.State != "idle" || gb.Action != "depart" || gb.TotalHarvests != 0 {
 		t.Errorf("账号乙状态不对：%+v", gb)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(claimTokens) != 0 || len(departTokens) != 0 {
-		t.Fatal("background reward mutation")
+	if claimTokens["tok-ga"] != 1 || len(claimTokens) != 1 || departTokens["tok-ga"] != 1 || departTokens["tok-gb"] != 1 {
+		t.Errorf("收割/派遣应按账号各自凭据执行: claim=%v depart=%v", claimTokens, departTokens)
 	}
 }
 
-func TestGuardianDoesNotSweepEvenWithLegacySetting(t *testing.T) {
-	var bad atomic.Int32
+func TestGuardianDailySweepMarksOnlyAfterSuccess(t *testing.T) {
+	var failTasks atomic.Bool
+	failTasks.Store(true)
+	var taskCalls atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/activity/growth/buddy/travel/status" {
-			bad.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/activity/growth/buddy/travel/status":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"state":"traveling","arrive_at":9999999999,"server_now":1}}`))
+		case "/v2/activity/growth/tasks":
+			taskCalls.Add(1)
+			if failTasks.Load() {
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(`{"code":0,"msg":"OK","data":{"tasks":[]}}`))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		_, _ = w.Write([]byte(`{"code":0,"data":{"state":"arrived"}}`))
 	}))
 	defer ts.Close()
 	g := NewTravelGuardian(GuardianConfig{Endpoint: ts.URL, AutoDailySweep: true, CredGetter: func() (credential.Credential, error) {
 		return credential.Credential{Token: "fixture", UID: "test"}, nil
 	}})
-	g.checkOnce(context.Background())
-	g.checkOnce(context.Background())
-	st := g.GetStatus()
-	if st.LastDailySweepDate != "" || st.TotalHarvests != 0 || bad.Load() != 0 {
-		t.Fatalf("unexpected scheduled work: %+v / %d", st, bad.Load())
+	today := time.Now().Format("2006-01-02")
+	waitSweep := func(wantCalls int32) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			g.mu.RLock()
+			inFlight := len(g.sweepInFlight)
+			g.mu.RUnlock()
+			if inFlight == 0 && taskCalls.Load() >= wantCalls {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("扫荡未在时限内结束: taskCalls=%d", taskCalls.Load())
 	}
+
+	// 第一轮扫荡失败：不落日期。
+	g.checkOnce(context.Background())
+	waitSweep(1)
+	if st := g.GetStatus(); st.LastDailySweepDate != "" {
+		t.Fatalf("扫荡失败不应标记今日已扫: %+v", st)
+	}
+	callsAfterFail := taskCalls.Load()
+
+	// 下一轮自动重试，成功后才标记。
+	failTasks.Store(false)
+	g.checkOnce(context.Background())
+	waitSweep(callsAfterFail + 1)
+	deadline := time.Now().Add(3 * time.Second)
+	for g.GetStatus().LastDailySweepDate != today && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := g.GetStatus(); st.LastDailySweepDate != today {
+		t.Fatalf("扫荡成功后应标记今日: %+v", st)
+	}
+
+	// 已标记后不再重复扫荡。
+	callsAfterSuccess := taskCalls.Load()
+	g.checkOnce(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	if taskCalls.Load() != callsAfterSuccess {
+		t.Errorf("今日已扫荡不应重复执行: %d -> %d", callsAfterSuccess, taskCalls.Load())
+	}
+}
+
+func TestTravelGuardian_ArrivedDepartFailureRecorded(t *testing.T) {
+	var departCalls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/activity/growth/buddy/travel/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "OK",
+				"data": map[string]any{
+					"state": "arrived", "buddy_id": 1001,
+					"arrive_at": time.Now().Unix(), "server_now": time.Now().Unix(),
+				},
+			})
+		case "/activity/growth/buddy/travel/claim":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "OK",
+				"data": map[string]any{"reward_credit": 8},
+			})
+		case "/activity/growth/buddy/travel/depart":
+			departCalls.Add(1)
+			http.Error(w, "upstream down", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	var noteLevels, noteTexts []string
+	g := NewTravelGuardian(GuardianConfig{
+		Endpoint: ts.URL,
+		CredGetter: func() (credential.Credential, error) {
+			return credential.Credential{Token: "tok", UID: "uid"}, nil
+		},
+		OnNote: func(level, text string) {
+			noteLevels = append(noteLevels, level)
+			noteTexts = append(noteTexts, text)
+		},
+		MinInterval: 10 * time.Millisecond,
+		MaxInterval: 100 * time.Millisecond,
+	})
+	g.checkOnce(context.Background())
+
+	st := g.GetStatus()
+	if st.TotalHarvests != 1 || st.TotalHarvestCredits != 8 {
+		t.Fatalf("收割成功应照常计入统计: %+v", st)
+	}
+	if departCalls.Load() != 1 {
+		t.Fatalf("到站后应尝试再次派遣，得到 %d 次", departCalls.Load())
+	}
+	if st.LastError == "" || !strings.Contains(st.LastError, "再次派遣") {
+		t.Errorf("再次派遣失败应写入 LastError: %q", st.LastError)
+	}
+	if len(st.Accounts) != 1 || st.Accounts[0].Action != "harvest" || !strings.Contains(st.Accounts[0].ActionDetail, "再次派遣失败") {
+		t.Errorf("失败动作不应记为 harvest_and_depart 成功: %+v", st.Accounts)
+	}
+	for i, text := range noteTexts {
+		if strings.Contains(text, "已再次启程") {
+			t.Errorf("派遣失败时不应提示已启程: %s", text)
+		}
+		if noteLevels[i] == "bad" && strings.Contains(text, "再次派遣失败") {
+			return
+		}
+	}
+	t.Errorf("派遣失败应通过 OnNote(bad) 报错，得到 levels=%v texts=%v", noteLevels, noteTexts)
 }

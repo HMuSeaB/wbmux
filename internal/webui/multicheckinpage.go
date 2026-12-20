@@ -132,11 +132,58 @@ func (s *Server) handleCheckinAccountsClaim(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// Retain an explicit refusal for older UI builds, before all account lookup.
+// handleCheckinAccountsAuto 对所有国内账号执行自动签到：先查、今天未签才领。
 func (s *Server) handleCheckinAccountsAuto(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
 		return
 	}
-	writeErr(w, http.StatusForbidden, "多账号自动签到已停用。请手动选择账号并领取。")
+	if !s.autoCheckinEnabled() {
+		writeJSON(w, map[string]any{
+			"skipped": "disabled",
+			"note":    "自动签到已关闭（在「每日签到」页的「打开界面时自动签到」里可以打开）。",
+			"results": []multicheckin.ClaimOutcome{},
+		})
+		return
+	}
+	outcomes := multicheckin.AutoClaimAll(s.probe(), s.checkinDeps())
+	if outcomes == nil {
+		outcomes = []multicheckin.ClaimOutcome{}
+	}
+	claimed, already, skipped, failed, credit := 0, 0, 0, 0, 0
+	for _, o := range outcomes {
+		name := multiAccountLabel(o.ID, o.Nickname, o.UID)
+		switch {
+		case o.Error != "":
+			failed++
+			s.logf("自动签到（多账号）：%s 失败：%s", name, o.Error)
+		case o.Skipped == "inactive":
+			skipped++
+		case o.AlreadyCheckedIn:
+			already++
+		default:
+			claimed++
+			credit += o.Credit
+			s.logf("自动签到（多账号）：%s 领取成功，本次 %d 积分", name, o.Credit)
+		}
+	}
+	note := fmt.Sprintf("多账号自动签到：新领取 %d 个，已签过 %d 个", claimed, already)
+	if skipped > 0 {
+		note += fmt.Sprintf("，跳过 %d 个", skipped)
+	}
+	if failed > 0 {
+		note += fmt.Sprintf("，失败 %d 个", failed)
+	}
+	if credit > 0 {
+		note += fmt.Sprintf("，共得 %d 积分", credit)
+	}
+	writeJSON(w, map[string]any{
+		"results": outcomes,
+		"claimed": claimed,
+		"already": already,
+		"skipped": skipped,
+		"failed":  failed,
+		"credit":  credit,
+		"note":    note,
+	})
 }

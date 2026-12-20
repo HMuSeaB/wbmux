@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,26 +148,92 @@ func TestIntlActivityAccountsMultiAccount(t *testing.T) {
 		t.Errorf("坏号应返回错误且不标 ok: %+v", listed.Accounts[2])
 	}
 
-	for _, body := range []string{`{"all":true}`, `{"accounts":[{"side":"intl","id":"acc_intl_b"}]}`} {
-		res := env.do(t, "POST", "/api/growth/intl/accounts/simulate-active", body, true)
-		if res.code != 403 {
-			t.Fatalf("simulation status=%d", res.code)
-		}
+	// 2) 手动模拟选中账号 B：成功后才标记今日完成，会话只发一次。
+	simRes := env.do(t, http.MethodPost, "/api/growth/intl/accounts/simulate-active",
+		`{"accounts":[{"side":"intl","id":"acc_intl_b"}]}`, true)
+	if simRes.code != http.StatusOK {
+		t.Fatalf("模拟选中账号应 200，得到 %d: %s", simRes.code, simRes.body)
 	}
-	if _, err := srv.AutoSimulateIntlAccounts(""); err == nil {
-		t.Fatal("scheduled simulation accepted")
+	var simOut struct {
+		Success int                `json:"success"`
+		Skipped int                `json:"skipped"`
+		Failed  int                `json:"failed"`
+		Results []intlActiveResult `json:"results"`
 	}
-	if _, err := srv.AutoSimulateIntlActive(""); err == nil {
-		t.Fatal("single simulation accepted")
+	simRes.decode(t, &simOut)
+	if simOut.Success != 1 || simOut.Failed != 0 || len(simOut.Results) != 1 || !simOut.Results[0].SimulatedToday {
+		t.Errorf("账号 B 模拟结果不对: %+v", simOut)
+	}
+	today := time.Now().Format("2006-01-02")
+	if usage.IntlSimAccountDay("acc_intl_b") != today {
+		t.Errorf("成功后应标记账号 B 今日已模拟，得到 %q", usage.IntlSimAccountDay("acc_intl_b"))
 	}
 	mu.Lock()
-	if len(chatTokens) != 0 || reportCount != 0 {
-		t.Errorf("sent chat or report")
+	if chatTokens["tok-b"] != 1 || reportCount != 1 {
+		t.Errorf("账号 B 应只发一次会话并上报一次: chat=%v report=%d", chatTokens, reportCount)
 	}
 	mu.Unlock()
-	if usage.IntlSimAccountDay("acc_intl_b") != "" {
-		t.Fatal("false completion")
+
+	// 2b) 当日已完成后再手动选中同一账号：只回显跳过，不重复发会话。
+	simAgain := env.do(t, http.MethodPost, "/api/growth/intl/accounts/simulate-active",
+		`{"accounts":[{"side":"intl","id":"acc_intl_b"}]}`, true)
+	if simAgain.code != http.StatusOK {
+		t.Fatalf("重复模拟选中账号应 200 跳过，得到 %d: %s", simAgain.code, simAgain.body)
 	}
+	var againOut struct {
+		Success int `json:"success"`
+		Skipped int `json:"skipped"`
+		Failed  int `json:"failed"`
+	}
+	simAgain.decode(t, &againOut)
+	if againOut.Success != 0 || againOut.Skipped != 1 || againOut.Failed != 0 {
+		t.Errorf("已完成账号再次选中应跳过: %+v", againOut)
+	}
+	mu.Lock()
+	if chatTokens["tok-b"] != 1 || reportCount != 1 {
+		t.Errorf("已完成账号再次选中不应重发会话: chat=%v report=%d", chatTokens, reportCount)
+	}
+	mu.Unlock()
+
+	// 3) 全部模拟：A 成功、B 今日已完成跳过、坏号失败且不落日期。
+	allRes := env.do(t, http.MethodPost, "/api/growth/intl/accounts/simulate-active", `{"all":true}`, true)
+	if allRes.code != http.StatusOK {
+		t.Fatalf("全部模拟应 200，得到 %d: %s", allRes.code, allRes.body)
+	}
+	var allOut struct {
+		Success int `json:"success"`
+		Skipped int `json:"skipped"`
+		Failed  int `json:"failed"`
+	}
+	allRes.decode(t, &allOut)
+	if allOut.Success != 1 || allOut.Skipped != 1 || allOut.Failed != 1 {
+		t.Errorf("全部模拟汇总不对: %+v", allOut)
+	}
+	if usage.IntlSimAccountDay("acc_intl_bad") != "" {
+		t.Error("失败账号不应标记今日完成")
+	}
+	mu.Lock()
+	if chatTokens["tok-a"] != 1 || chatTokens["tok-b"] != 1 {
+		t.Errorf("已完成账号不应重复发会话: %v", chatTokens)
+	}
+	mu.Unlock()
+
+	// 并发撞车：手动与定时同时跑，今日已完成的账号不重复发会话。
+	var wg2 sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg2.Add(1)
+		go func() {
+			defer wg2.Done()
+			_, _ = srv.AutoSimulateIntlAccounts("")
+			_, _ = srv.AutoSimulateIntlActive("")
+		}()
+	}
+	wg2.Wait()
+	mu.Lock()
+	if chatTokens["tok-a"] != 1 || chatTokens["tok-b"] != 1 {
+		t.Errorf("并发撞车不应重复发会话: %v", chatTokens)
+	}
+	mu.Unlock()
 
 	// 4) 按账号兑换里程碑奖励。
 	redeemRes := env.do(t, http.MethodPost, "/api/growth/redeem", `{"id":"acc_intl_b","tier":"7d"}`, true)
@@ -191,20 +260,96 @@ func TestIntlActivityAccountsMultiAccount(t *testing.T) {
 	}
 }
 
-func TestConcurrentSimulationRemainsDisabled(t *testing.T) {
+func TestAutoSimulateIntlAccountsDesktopFallback(t *testing.T) {
 	env := newTestEnv(t, Options{})
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := env.srv.AutoSimulateIntlAccounts(""); err == nil {
-				t.Error("scheduled simulation accepted")
-			}
-			if _, err := env.srv.AutoSimulateIntlActive(""); err == nil {
-				t.Error("manual simulation accepted")
-			}
-		}()
+	srv := env.srv
+
+	// 明确制造“账号池文件存在但为空”，模拟用户删光国际账号后的回退场景。
+	vaultPath := filepath.Join(env.root, "accounts_intl.json")
+	if err := os.WriteFile(vaultPath, []byte("[]"), 0o600); err != nil {
+		t.Fatalf("写空国际账号池失败: %v", err)
 	}
-	wg.Wait()
+	srv.intlCredFn = func(*variant.Probe) (usage.ProxyCredentials, error) {
+		return usage.ProxyCredentials{Token: "desktop-tok", UID: "desktop-uid"}, nil
+	}
+
+	var mu sync.Mutex
+	chatTokens := map[string]int{}
+	var failChat atomic.Bool
+	failChat.Store(true)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		switch r.URL.Path {
+		case "/v2/chat/completions":
+			if failChat.Load() {
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return
+			}
+			mu.Lock()
+			chatTokens[token]++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, "data: {\"id\":\"cmb-fallback\",\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "桌面回退成功")
+		case "/v2/report":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0,"msg":"ok"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	srv.upstreamBaseFn = func() string { return ts.URL }
+
+	today := time.Now().Format("2006-01-02")
+
+	// 1) 首次失败：不落日期，留给下一轮定时重试。
+	results, err := srv.AutoSimulateIntlAccounts("")
+	if err != nil {
+		t.Fatalf("空池回退不应返回整体错误: %v", err)
+	}
+	if len(results) != 1 || results[0].OK || results[0].Err == "" || results[0].ID != "desktop" {
+		t.Fatalf("回退失败结果不对: %+v", results)
+	}
+	if got := usage.IntlSimLastDay(); got != "" {
+		t.Fatalf("模拟失败不应标记今日完成，得到 %q", got)
+	}
+
+	// 2) 下一轮成功：走桌面凭据、拿预留位、成功后落日期与记录。
+	failChat.Store(false)
+	results, err = srv.AutoSimulateIntlAccounts("")
+	if err != nil {
+		t.Fatalf("空池回退重试失败: %v", err)
+	}
+	if len(results) != 1 || !results[0].OK || !results[0].SimulatedToday || results[0].Model == "" {
+		t.Fatalf("回退成功结果不对: %+v", results)
+	}
+	if got := usage.IntlSimLastDay(); got != today {
+		t.Fatalf("成功后应标记今日完成，得到 %q", got)
+	}
+	if rec := usage.ReadIntlSimRecord(); rec == nil || rec.Model == "" || rec.Reply != "桌面回退成功" {
+		t.Fatalf("成功后应保存最近一次模拟记录: %+v", rec)
+	}
+	mu.Lock()
+	if chatTokens["desktop-tok"] != 1 {
+		t.Errorf("桌面凭据应只成功发起一次会话，得到 %v", chatTokens)
+	}
+	mu.Unlock()
+
+	// 3) 同一轮/同一天再跑（手动与定时撞车后的复查）：直接跳过，不再发会话。
+	results, err = srv.AutoSimulateIntlAccounts("")
+	if err != nil {
+		t.Fatalf("已完成后再跑不应报错: %v", err)
+	}
+	if len(results) != 1 || results[0].Skipped != "already" || !results[0].OK {
+		t.Fatalf("今日已完成应跳过: %+v", results)
+	}
+	if _, err := srv.AutoSimulateIntlActive(""); err != nil {
+		t.Fatalf("手动单账号入口撞车应安静跳过: %v", err)
+	}
+	mu.Lock()
+	if chatTokens["desktop-tok"] != 1 {
+		t.Errorf("今日已完成不应重复发会话，得到 %v", chatTokens)
+	}
+	mu.Unlock()
 }
