@@ -3,12 +3,15 @@ package usage
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -343,6 +346,12 @@ func LiveAccounts(probe *variant.Probe) map[string]*LiveAccount {
 				defer liveFetching.Delete(targetID)
 				acc := fetchLiveAccount(probe, targetID)
 				liveCache.Lock()
+				if old := liveCache.data[targetID]; old != nil && old.OK && !acc.OK {
+					// 刷新失败：保留上次成功快照，别把已有数据抹成错误态。
+					// 也不更新 at，下一轮请求会再试（等价于 SWR 重试）。
+					liveCache.Unlock()
+					return
+				}
 				liveCache.data[targetID] = acc
 				liveCache.at[targetID] = time.Now()
 				saveLiveCacheDisk()
@@ -579,13 +588,49 @@ func fetchLiveAccount(probe *variant.Probe, id variant.ID) *LiveAccount {
 	return acc
 }
 
+// liveJSONMaxAttempts 是只读 GET 的最大尝试次数。
+//
+// 官方 /v3/config 对同一令牌的短时间连续/并发请求会偶发 429
+// （实测 2026-12-21：429 后隔 250~500ms 再打就 200，没有 Retry-After）。
+// 以前一次 429 就判失败，还会被国际侧早已下线的 /v2/enterprises/personal/models
+// 回退盖成一句"HTTP 404"，界面上就成了"额度读取失败：拉模型清单失败：HTTP 404"。
+const liveJSONMaxAttempts = 3
+
 // liveJSON 发一次官方接口请求（10 秒超时）。只读。
 // extra 是额外请求头：/v3/config 必须带 X-Product 与 User-Agent，
 // 缺了会被网关 400 拒掉（实测 2026-09-26）。
+//
+// 只读 GET 遇到 429 / 5xx 或非超时的网络错误会自动重试（最多 3 次，
+// 退避 250ms、600ms；有 Retry-After 则按它但最多等 2 秒）。写请求不重试。
 func liveJSON(endpoint, path, method, token, uid string, body io.Reader, extra map[string]string) ([]byte, error) {
+	attempts := 1
+	if method == http.MethodGet {
+		attempts = liveJSONMaxAttempts
+	}
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		data, wait, retryable, err := liveJSONOnce(endpoint, path, method, token, uid, body, extra)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+		if !retryable || i == attempts-1 {
+			break
+		}
+		if wait <= 0 {
+			wait = time.Duration(250+350*i)*time.Millisecond +
+				time.Duration(time.Now().UnixNano()%100)*time.Millisecond
+		}
+		time.Sleep(wait)
+	}
+	return nil, lastErr
+}
+
+// liveJSONOnce 是 liveJSON 的单次尝试；额外回报"是否值得重试"与建议等待时长。
+func liveJSONOnce(endpoint, path, method, token, uid string, body io.Reader, extra map[string]string) (data []byte, wait time.Duration, retryable bool, err error) {
 	req, err := http.NewRequest(method, endpoint+path, body)
 	if err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-User-Id", uid)
@@ -599,15 +644,24 @@ func liveJSON(endpoint, path, method, token, uid string, body io.Reader, extra m
 	// 代理端口关着时整个面板的模型清单都拉不到（2026-10-26 实测）。
 	resp, err := netrouteClient().Do(req)
 	if err != nil {
-		return nil, err
+		// 超时已经等满 10 秒，再重试只会更慢；EOF/连接被断这类瞬时错误可以重试。
+		var ne net.Error
+		retry := !(errors.As(err, &ne) && ne.Timeout())
+		return nil, 0, retry, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, err
+		return nil, 0, true, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		ra := parseRetryAfter(resp.Header.Get("Retry-After"))
+		retry := resp.StatusCode == http.StatusTooManyRequests ||
+			(resp.StatusCode >= 500 && resp.StatusCode <= 599)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return nil, ra, retry, fmt.Errorf("HTTP 429（请求过于频繁，稍后重试）")
+		}
+		return nil, ra, retry, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var envelope struct {
 		Code int             `json:"code"`
@@ -615,12 +669,29 @@ func liveJSON(endpoint, path, method, token, uid string, body io.Reader, extra m
 		Msg  string          `json:"msg"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return nil, err
+		return nil, 0, false, err
 	}
 	if envelope.Code != 0 && envelope.Code != 200 {
-		return nil, fmt.Errorf("code %d: %s", envelope.Code, envelope.Msg)
+		return nil, 0, false, fmt.Errorf("code %d: %s", envelope.Code, envelope.Msg)
 	}
-	return envelope.Data, nil
+	return envelope.Data, 0, false, nil
+}
+
+// parseRetryAfter 解析 Retry-After 秒数（只认秒数形态），最多等 2 秒。
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	d := time.Duration(n) * time.Second
+	if d > 2*time.Second {
+		d = 2 * time.Second
+	}
+	return d
 }
 
 // xProductHeader 是产品请求必须带的 X-Product 值（= 各侧 deploymentType，
@@ -641,15 +712,64 @@ func liveCommonHeaders(id variant.ID) map[string]string {
 // 首选 GET /v3/config——桌面端产品配置用的就是这份（必须配合新版桌面端 UA，
 // 否则服务端会下发已废弃的旧模型目录）：模型、中文描述、上下文窗口、限时免费
 // 活动与档位信息全在里面，再由 filterSelectableAgentModels 收敛到 cli agent 的
-// 模型选择器清单。失败时回退到 /v2/enterprises/personal/models。
-func fetchLiveModels(endpoint string, cred credential.Credential, id variant.ID) ([]LiveModel, []LivePromo, error) {
+// 模型选择器清单。
+//
+// 回退路径 /v2/enterprises/personal/models 只在**国内侧**还保留（国际侧实测
+// 固定 404 Route Not Found，再试只会把 /v3/config 的真正失败原因盖成 404）。
+//
+// 同一令牌的并发调用（额度页 + 模型页 + 自动同步 + 主快照）会合并成一次上游
+// 请求：/v3/config 对同一令牌的并发请求很容易触发 429。
+func fetchLiveModels(endpoint string, cred credential.Credential, id variant.ID) (models []LiveModel, promos []LivePromo, err error) {
+	key := endpoint + "|" + cred.Token
+	liveModelsInflight.Lock()
+	if liveModelsInflight.m == nil {
+		liveModelsInflight.m = map[string]*liveModelsCall{}
+	}
+	if call, ok := liveModelsInflight.m[key]; ok {
+		liveModelsInflight.Unlock()
+		<-call.done
+		return call.models, call.promos, call.err
+	}
+	call := &liveModelsCall{done: make(chan struct{})}
+	liveModelsInflight.m[key] = call
+	liveModelsInflight.Unlock()
+
+	defer func() {
+		call.models, call.promos, call.err = models, promos, err
+		liveModelsInflight.Lock()
+		delete(liveModelsInflight.m, key)
+		liveModelsInflight.Unlock()
+		close(call.done)
+	}()
+	return fetchLiveModelsUnshared(endpoint, cred, id)
+}
+
+type liveModelsCall struct {
+	done   chan struct{}
+	models []LiveModel
+	promos []LivePromo
+	err    error
+}
+
+var liveModelsInflight struct {
+	sync.Mutex
+	m map[string]*liveModelsCall
+}
+
+func fetchLiveModelsUnshared(endpoint string, cred credential.Credential, id variant.ID) ([]LiveModel, []LivePromo, error) {
 	hdr := liveCommonHeaders(id)
 	raw, err := liveJSON(endpoint, "/v3/config", "GET", cred.Token, cred.UID, nil, hdr)
 	if err != nil {
-		raw, err = liveJSON(endpoint, "/v2/enterprises/personal/models", "GET", cred.Token, cred.UID, nil, nil)
-		if err != nil {
+		if id != variant.CN {
+			// 国际侧没有 /v2/enterprises/personal/models 这条回退路由，
+			// 直接把 /v3/config 的真实错误（429/网络/…）透出去。
 			return nil, nil, err
 		}
+		raw2, err2 := liveJSON(endpoint, "/v2/enterprises/personal/models", "GET", cred.Token, cred.UID, nil, nil)
+		if err2 != nil {
+			return nil, nil, fmt.Errorf("%w（回退 /v2/enterprises/personal/models 也失败：%v）", err, err2)
+		}
+		raw = raw2
 	}
 	var doc struct {
 		Models     []liveModelRaw `json:"models"`

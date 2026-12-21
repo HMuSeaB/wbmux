@@ -129,8 +129,9 @@ type Server struct {
 	proxyMu  sync.Mutex
 
 	// accountLiveMu 保护 accountLiveCache：其他账号的实时模型清单缓存。
-	accountLiveMu    sync.Mutex
-	accountLiveCache map[string]accountLiveEntry
+	accountLiveMu       sync.Mutex
+	accountLiveCache    map[string]accountLiveEntry
+	accountLiveInflight map[string]*accountLiveCall
 
 	// rate 是代理观察到"每个模型此刻能不能用"（见 quotalive.go）。
 	//

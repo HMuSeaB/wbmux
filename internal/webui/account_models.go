@@ -57,10 +57,20 @@ func accountCacheKey(side variant.ID, id string) string {
 	return string(side) + ":" + id
 }
 
+// accountLiveCall 是一次进行中的账号实时数据拉取，供并发调用方共享结果。
+type accountLiveCall struct {
+	done chan struct{}
+	acc  *usage.LiveAccount
+	err  error
+}
+
 // accountLive 取指定账号的实时模型清单，带内存缓存与过期回退。
 //
 // force=true 忽略 TTL 主动刷新；网络失败但存在旧缓存时沿用旧缓存并在 Err
 // 里说明（避免界面空白，也避免同步注入时把已有条目误删）。
+//
+// 同一账号的并发请求（额度页 + 模型页 + 自动同步）会合并成一次上游调用：
+// 官方 /v3/config 对同一令牌的并发请求很容易触发 429 限流。
 func (s *Server) accountLive(side variant.ID, acc credential.Account, force bool) (*usage.LiveAccount, error) {
 	key := accountCacheKey(side, acc.ID)
 	s.accountLiveMu.Lock()
@@ -75,22 +85,51 @@ func (s *Server) accountLive(side variant.ID, acc credential.Account, force bool
 		return &cp, nil
 	}
 
-	live, err := s.fetchAccountLive(side, acc, force)
-	if err != nil {
+	// 同一账号已有请求在飞：等它的结果，不重复打上游。
+	s.accountLiveMu.Lock()
+	if s.accountLiveInflight == nil {
+		s.accountLiveInflight = make(map[string]*accountLiveCall)
+	}
+	if call, ok := s.accountLiveInflight[key]; ok {
+		s.accountLiveMu.Unlock()
+		<-call.done
+		return call.acc, call.err
+	}
+	call := &accountLiveCall{done: make(chan struct{})}
+	s.accountLiveInflight[key] = call
+	s.accountLiveMu.Unlock()
+
+	var (
+		out *usage.LiveAccount
+		err error
+	)
+	defer func() {
+		call.acc, call.err = out, err
+		s.accountLiveMu.Lock()
+		delete(s.accountLiveInflight, key)
+		s.accountLiveMu.Unlock()
+		close(call.done)
+	}()
+
+	live, ferr := s.fetchAccountLive(side, acc, force)
+	if ferr != nil {
 		if cached {
 			cp := entry.acc
 			cp.Stale = true
-			cp.Err = "刷新失败，沿用上次缓存：" + err.Error()
-			return &cp, nil
+			cp.Err = "刷新失败，沿用上次缓存：" + ferr.Error()
+			out = &cp
+			return out, nil
 		}
-		return live, err
+		out, err = live, ferr
+		return out, err
 	}
 	if live != nil && live.OK {
 		s.accountLiveMu.Lock()
 		s.accountLiveCache[key] = accountLiveEntry{at: time.Now(), acc: *live}
 		s.accountLiveMu.Unlock()
 	}
-	return live, nil
+	out = live
+	return out, nil
 }
 
 // fetchAccountLive 是 usage.FetchAccountLive 的可替换接缝（测试注入）。
