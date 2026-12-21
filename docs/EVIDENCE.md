@@ -494,6 +494,8 @@ POST {endpoint}/v2/billing/meter/daily-checkin             领取
   代码已做回退（本机未复现 404）。
 - 成长中心 `/v2/activity/growth/streak` 在国际侧仍是 404；`copilot.tencent.com`
   拿国际令牌打是 401。
+- 社区适配汇总（各项目 PR / Release 的可复用参考、请求头与业务码表、复核命令）见
+  [INTL-CHECKIN-REFS.md](INTL-CHECKIN-REFS.md)。
 
 ### 本节未实测的部分
 
