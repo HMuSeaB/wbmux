@@ -1051,7 +1051,9 @@
     <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-calendar"/></svg>每日签到</h2>
     <p class="sub">
       连签会累计积分，断一天就归零。这一页读的是<strong>国内版账号</strong>——
-      签到目前只在国内侧开放，国际侧接口在、活动没开。
+      国内版与国际版现在都开了每日签到：国际版每天 25 / 50 / 100 / 200 积分（按 Free / Pro / Pro+ / Ultra 档位），
+      当月累计 3 / 7 / 14 天另有额外奖励，积分当月有效、次月 1 日清零。
+      国际版账号的签到在下方「多账号每日签到」里一起列出、一起自动领。
     </p>
     <p class="sub">
       <strong>打开 wbmux 就自动签了</strong>，不用切到这一页——先查状态，
@@ -1072,11 +1074,11 @@
   <section style="margin-top:24px">
     <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-layers"/></svg>多账号每日签到</h2>
     <p class="sub">
-      账号池里的<strong>每个国内版账号</strong>各自持有凭据、各自查询/领取签到积分；
-      已签过的账号按幂等成功处理，不会重复领。国际版账号只显示状态（国际版没有每日签到活动）。
+      账号池里的<strong>每个账号</strong>（国内版与国际版）各自持有凭据、各自查询/领取签到积分；
+      已签过的账号按幂等成功处理，不会重复领。国际版账号用自己账号的 Token 走国际侧签到接口。
     </p>
     <p class="sub">
-      打开 wbmux 时（若上方「打开界面时自动签到」已开启）会先查一遍所有国内账号，
+      打开 wbmux 时（若上方「打开界面时自动签到」已开启）会先查一遍所有账号，
       <strong>只有今天还没签的才自动领取</strong>；关闭时启动阶段不查询也不领取。
       也可在下方手动勾选账号后批量领取，或点「刷新账号签到状态」手动只读查看。
     </p>
@@ -1088,38 +1090,11 @@
       <button id="btn-multi-checkin-claim-all">全部领取（幂等）</button>
       <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
         <input type="checkbox" id="chk-multi-checkin-select-all" style="margin:0">
-        全选国内账号
+        全选账号
       </label>
     </div>
     <div id="multi-checkin-note" style="margin-top:10px"></div>
     <div id="multi-checkin-body" style="margin-top:12px"></div>
-  </section>
-  <section style="margin-top:24px">
-    <h2><svg class="ico-sm" aria-hidden="true" style="color:var(--brand)"><use href="#i-zap"/></svg>国际版每日活跃打卡 (次日自动发放 +30 积分)</h2>
-    <p class="sub">
-      国际版（WorkBuddy / CodeBuddy International）不设静态签到接口，而是通过<strong>每日有效桌面问答会话</strong>核算活跃度。官方在次日凌晨跑批统一发放 <strong>+30 积分</strong>，并累计连续活跃进度（可阶梯兑换 50~150 积分）。
-    </p>
-    <p class="sub">
-      如果你当天未通过客户端对话，或自选模型未走官方桌面链路，可在此<strong>完整跑一次模拟对话</strong>：后端将携带官方桌面身份头，自动动态匹配当前官方免积分模型（如 <code>hy4free</code> 等），完整走完流式交互并上报 6 项遥测事件闭环。自动任务会在每日 8:00 后为未完成的账号各模拟一次，今日已完成的自动跳过。
-    </p>
-    <div class="row" style="margin-top:14px">
-      <button class="primary" id="btn-intl-active-simulate-selected" disabled>
-        <svg class="ico ico-sm" aria-hidden="true"><use href="#i-zap"/></svg> 模拟选中账号活跃 (+30 积分)
-      </button>
-      <button class="primary" id="btn-intl-active-simulate-all">
-        全部国际账号模拟 (+30 积分)
-      </button>
-      <button id="btn-intl-active-refresh">刷新国际账号活跃状态</button>
-      <button class="ghost" id="btn-intl-active-add-account" title="添加一个国际版账号到多账号池（不抢占当前主账号）">＋ 添加国际账号</button>
-      <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input type="checkbox" id="chk-intl-active-select-all" style="margin:0">
-        全选国际账号
-      </label>
-      <span class="hint" id="intl-active-hint" style="margin:0"></span>
-    </div>
-    <div id="intl-active-note" style="margin-top:10px"></div>
-    <div id="intl-active-body" style="margin-top:12px"></div>
-    <div id="intl-active-result" style="margin-top:12px" hidden></div>
   </section>
   <section>
     <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-clock"/></svg>自动签到的边界</h2>

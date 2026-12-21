@@ -449,9 +449,9 @@ keyId + 尾部常量。**最易写反的一处**：派生密钥时哈希的是 `
 
 复现：`WBMUX_LIVE_PROBE=1 go test ./internal/credential/ -run LiveUnseal -v`
 
-### 签到接口的契约
+### 签到接口的契约（国内侧，2026-09-29 实测）
 
-两个接口都是 POST、都不带请求体：
+两个接口都是 POST、国内侧不带请求体：
 
 ```
 POST {endpoint}/v2/billing/meter/checkin-activity-status   查询（幂等）
@@ -469,11 +469,31 @@ POST {endpoint}/v2/billing/meter/daily-checkin             领取
   这个字段区分，而不是匹配文案，因为"早晚各跑一次、晚的当补签"整套用法都建立在
   幂等上。
 
-### 只对国内侧有意义
+### 国际侧签到（2026-12-21 本机实测）
 
-国际侧同一个 status 接口返回 200 但 `active=false`；成长中心
-`/v2/activity/growth/streak` 在国际侧是 **404**；`copilot.tencent.com` 拿国际
-令牌打是 **401**。所以界面只给国内侧放入口。
+官方文档 2026-12-16 改版后，国际侧（`www.workbuddy.ai`）同一对路径开始返回
+`active=true`；旧的「每日活跃会话次日 +30 积分」下线，换成静态签到 + 当月累计
+奖励：
+
+- 状态回包 `data`：`active`、`today_checked_in`、`daily_credit`（25/50/100/200
+  按 Free/Pro/Pro+/Ultra）、`today_credit`、`total_credits`、`cumulative_days`、
+  `streak_days`、`checkin_dates`、`milestones`（当月累计 3/7/14 天，各
+  50/50/100 积分）、`bonus_credit`、`tomorrow_credit`、`recommendation`。
+- 领取回包 `data`：`credit`（= `daily_credit` + `bonus_credit`）、
+  `streak_days`、`cumulative_days`、`tomorrow_credit`；重复领取实测
+  `HTTP 400 + {"code":10001,"msg":"今天已签到，请明天再来"}`（参考实现还提到
+  业务码 1001，代码两个都认；活动未开为 1003 / 12302）。
+- 请求头：`Authorization: Bearer`、`X-User-Id`、`X-Domain: www.workbuddy.ai`、
+  `X-Client-Version: 5.12.5`、`X-Client-Platform: windows`、
+  `X-Client-Product: workbuddy-ai`、`X-Request-ID`（32 位 hex）、
+  UA `WorkBuddyAI/5.12.5 workbuddy-ai/5.12.5 Chrome/138.0.7204.251 Electron/37.10.3`，
+  请求体 `{}`。实测只带 Bearer + X-User-Id + 任意 UA 也能通，但按桌面端形态补齐
+  更稳；抓包里的 `X-Device-Token` 由客户端同进程生成（跨进程会 403 code=10085），
+  wbmux 不在客户端进程内，不伪造。
+- 参考实现提到部分灰度环境 `/v2` 前缀 404、要回退到不带 `/v2` 的同一路径，
+  代码已做回退（本机未复现 404）。
+- 成长中心 `/v2/activity/growth/streak` 在国际侧仍是 404；`copilot.tencent.com`
+  拿国际令牌打是 401。
 
 ### 本节未实测的部分
 

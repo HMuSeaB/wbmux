@@ -47,6 +47,7 @@ func TestListStatusesAndClaimPerAccount(t *testing.T) {
 	statusByToken := map[string]string{
 		"Bearer tok-main-1234567890":  `{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":false,"streak_days":3,"daily_credit":100,"today_credit":0}}`,
 		"Bearer tok-spare-1234567890": `{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":true,"streak_days":7,"daily_credit":100,"today_credit":100}}`,
+		"Bearer tok-intl-1234567890":  `{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":false,"streak_days":0,"daily_credit":25,"today_credit":25,"cumulative_days":0,"total_credits":0}}`,
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
@@ -63,12 +64,16 @@ func TestListStatusesAndClaimPerAccount(t *testing.T) {
 			mu.Lock()
 			claims[auth]++
 			mu.Unlock()
-			if auth == "Bearer tok-spare-1234567890" {
+			switch auth {
+			case "Bearer tok-spare-1234567890":
 				// 已签过：HTTP 200 + data:null 是实测形态之一
 				_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":null}`)
-				return
+			case "Bearer tok-intl-1234567890":
+				// 国际侧领取回包（实测形态：credit = daily_credit + bonus_credit）
+				_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":{"credit":25,"daily_credit":25,"bonus_credit":0,"streak_days":1,"cumulative_days":1}}`)
+			default:
+				_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":{"credit":100}}`)
 			}
-			_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":{"credit":100}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -100,8 +105,8 @@ func TestListStatusesAndClaimPerAccount(t *testing.T) {
 		t.Errorf("备用账号状态不对: %+v", spare)
 	}
 	intl := byID["intl:acc_intl"]
-	if intl.Checkin != nil || intl.Note == "" {
-		t.Errorf("国际账号应只列信息并注明无活动: %+v", intl)
+	if intl.Err != "" || intl.Checkin == nil || !intl.Checkin.Active || intl.Checkin.DailyCredit != 25 || intl.Checkin.TodayCheckedIn {
+		t.Errorf("国际账号也应走签到接口查到状态: %+v", intl)
 	}
 
 	outcomes := Claim(probe, deps, []Ref{
@@ -122,12 +127,12 @@ func TestListStatusesAndClaimPerAccount(t *testing.T) {
 	if o := byOut["cn:acc_spare"]; !o.OK || o.Error != "" || !o.AlreadyCheckedIn {
 		t.Errorf("备用账号已签过，应幂等返回: %+v", o)
 	}
-	if o := byOut["intl:acc_intl"]; !o.OK || o.Skipped != "inactive" || o.Error != "" {
-		t.Errorf("国际账号应跳过: %+v", o)
+	if o := byOut["intl:acc_intl"]; !o.OK || o.Error != "" || o.AlreadyCheckedIn || o.Credit != 25 {
+		t.Errorf("国际账号应实际领取 25 积分（不再跳过）: %+v", o)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if claims["Bearer tok-main-1234567890"] != 1 || claims["Bearer tok-spare-1234567890"] != 1 {
+	if claims["Bearer tok-main-1234567890"] != 1 || claims["Bearer tok-spare-1234567890"] != 1 || claims["Bearer tok-intl-1234567890"] != 1 {
 		t.Errorf("领取请求应各自发往对应账号一次: %+v", claims)
 	}
 }
@@ -136,6 +141,7 @@ func TestAutoClaimAllOnlyClaimsUnsigned(t *testing.T) {
 	probe := newProbe(t)
 	seedAccount(t, variant.CN, "acc_done", "uid-done", "已签号", "tok-done-1234567890", true)
 	seedAccount(t, variant.CN, "acc_todo", "uid-todo", "待签号", "tok-todo-1234567890", false)
+	seedAccount(t, variant.Intl, "acc_intl_todo", "uid-intl-todo", "国际待签号", "tok-intl-todo-1234567890", false)
 
 	var mu sync.Mutex
 	claimTokens := []string{}
@@ -144,15 +150,22 @@ func TestAutoClaimAllOnlyClaimsUnsigned(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "checkin-activity-status"):
-			if auth == "Bearer tok-done-1234567890" {
+			switch auth {
+			case "Bearer tok-done-1234567890":
 				_, _ = io.WriteString(w, `{"code":0,"data":{"active":true,"today_checked_in":true,"streak_days":9,"daily_credit":100,"today_credit":100}}`)
-			} else {
+			case "Bearer tok-intl-todo-1234567890":
+				_, _ = io.WriteString(w, `{"code":0,"data":{"active":true,"today_checked_in":false,"streak_days":0,"daily_credit":25,"today_credit":25,"cumulative_days":0}}`)
+			default:
 				_, _ = io.WriteString(w, `{"code":0,"data":{"active":true,"today_checked_in":false,"streak_days":2,"daily_credit":100,"today_credit":0}}`)
 			}
 		case strings.HasSuffix(r.URL.Path, "daily-checkin"):
 			mu.Lock()
 			claimTokens = append(claimTokens, auth)
 			mu.Unlock()
+			if auth == "Bearer tok-intl-todo-1234567890" {
+				_, _ = io.WriteString(w, `{"code":0,"data":{"credit":25,"daily_credit":25,"bonus_credit":0}}`)
+				return
+			}
 			_, _ = io.WriteString(w, `{"code":0,"data":{"credit":100}}`)
 		default:
 			http.NotFound(w, r)
@@ -162,8 +175,8 @@ func TestAutoClaimAllOnlyClaimsUnsigned(t *testing.T) {
 
 	deps := checkin.Deps{Endpoint: up.URL}
 	outcomes := AutoClaimAll(probe, deps)
-	if len(outcomes) != 2 {
-		t.Fatalf("应有 2 个结果，得到 %d: %+v", len(outcomes), outcomes)
+	if len(outcomes) != 3 {
+		t.Fatalf("应有 3 个结果（国内 2 + 国际 1），得到 %d: %+v", len(outcomes), outcomes)
 	}
 	byID := map[string]ClaimOutcome{}
 	for _, o := range outcomes {
@@ -175,10 +188,20 @@ func TestAutoClaimAllOnlyClaimsUnsigned(t *testing.T) {
 	if o := byID["acc_todo"]; o.Error != "" || !o.OK || o.AlreadyCheckedIn || o.Credit != 100 {
 		t.Errorf("未签账号应自动领取 100 积分: %+v", o)
 	}
+	if o := byID["acc_intl_todo"]; o.Side != "intl" || o.Error != "" || !o.OK || o.AlreadyCheckedIn || o.Credit != 25 {
+		t.Errorf("国际未签账号也应自动领取 25 积分: %+v", o)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(claimTokens) != 1 || claimTokens[0] != "Bearer tok-todo-1234567890" {
-		t.Errorf("只应对未签账号发领取请求，实际: %v", claimTokens)
+	if len(claimTokens) != 2 {
+		t.Fatalf("只应对未签账号（国内待签 + 国际待签）发领取请求，实际: %v", claimTokens)
+	}
+	seen := map[string]bool{}
+	for _, tok := range claimTokens {
+		seen[tok] = true
+	}
+	if !seen["Bearer tok-todo-1234567890"] || !seen["Bearer tok-intl-todo-1234567890"] {
+		t.Errorf("领取请求应分别发给两个未签账号，实际: %v", claimTokens)
 	}
 }
 

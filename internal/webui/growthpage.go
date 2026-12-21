@@ -145,6 +145,9 @@ func (s *Server) handleGrowthRedeem(w http.ResponseWriter, r *http.Request) {
 
 // handleGrowthIntlSimulateActive 处理国际端“一键模拟今日活跃会话”请求。
 // 写操作（发起会话与遥测上报，闭环官方活跃判定，次日官方跑批发放 +30 积分奖励）。
+//
+// Deprecated: 官方 2026-12-16 起下线了国际版每日活跃奖励，改用静态每日签到
+// （见 /api/checkin/accounts*）。此接口仅为兼容旧调用方保留，界面已不再调用。
 func (s *Server) handleGrowthIntlSimulateActive(w http.ResponseWriter, r *http.Request) {
 	// GET 返回"今天跑过没"，与 POST 共用一条路由：
 	// 面板要能显示自动任务的结果，不然定时跑的完全不可见

@@ -73,10 +73,10 @@ func TestQueryParsesStatus(t *testing.T) {
 }
 
 func TestQueryTreatsNullDataAsInactive(t *testing.T) {
-	// 国际侧就是这种形态：接口在，但活动没开。
+	// 活动没开/账号不在活动范围时，status 接口会回 data:null。
 	d, _ := newDeps(t, reply(http.StatusOK, `{"code":0,"msg":"OK","data":null}`))
 
-	st, err := Query(d, variant.Intl)
+	st, err := Query(d, variant.CN)
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -434,10 +434,11 @@ func TestAutoClaimClaimsWhenNotCheckedIn(t *testing.T) {
 	}
 }
 
-// TestAutoClaimSkipsWhenInactive 钉住国际侧那条路：没开活动 → 不领、也不算错。
+// TestAutoClaimSkipsWhenInactive 钉住"没开活动"那条路：不领、也不算错。
 //
-// 国际侧的状态接口会回 data:null（见 TestQueryTreatsNullDataAsInactive）。
-// 那是**正常**结果，自动签不该把它当失败，更不该盲发一次领取。
+// 活动下线/账号不在活动范围时状态接口会回 data:null（见
+// TestQueryTreatsNullDataAsInactive）。那是**正常**结果，自动签不该把它当
+// 失败，更不该盲发一次领取。
 func TestAutoClaimSkipsWhenInactive(t *testing.T) {
 	var claimHits int
 	d, _ := newDeps(t, func(w http.ResponseWriter, r *http.Request) {
@@ -447,7 +448,7 @@ func TestAutoClaimSkipsWhenInactive(t *testing.T) {
 		_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":null}`)
 	})
 
-	res, err := AutoClaim(d, variant.Intl)
+	res, err := AutoClaim(d, variant.CN)
 	if err != nil {
 		t.Fatalf("没开活动不该报错，实际 %v", err)
 	}
@@ -492,5 +493,218 @@ func TestAutoClaimDoesNotClaimWhenStatusUnavailable(t *testing.T) {
 	}
 	if res.Note == "" {
 		t.Fatal("应说明为什么没自动领")
+	}
+}
+
+// ---------- 国际版（WorkBuddy AI）签到 ----------
+
+// intlCheckedInBody 是 2026-12-21 实测的国际侧状态回话（已签当天，节选字段）。
+const intlCheckedInBody = `{"code":0,"msg":"OK","requestId":"x","data":{
+  "active":true,"today_checked_in":true,"daily_credit":25,"today_credit":25,
+  "total_credits":25,"cumulative_days":1,"streak_days":1,"checkin_dates":["2026-12-21"],
+  "start_time":"2026-12-10 00:00:00","end_time":"2026-12-31 23:59:59",
+  "milestones":[{"days":3,"type":"cumulative","credit":50,"claimed":false},
+                {"days":7,"type":"cumulative","credit":50,"claimed":false},
+                {"days":14,"type":"cumulative","credit":100,"claimed":false}],
+  "bonus_credit":0,"tomorrow_credit":25}}`
+
+func TestQueryParsesIntlStatusFields(t *testing.T) {
+	d, _ := newDeps(t, reply(http.StatusOK, intlCheckedInBody))
+
+	st, err := Query(d, variant.Intl)
+	if err != nil {
+		t.Fatalf("Query(intl): %v", err)
+	}
+	if !st.Active || !st.TodayCheckedIn {
+		t.Fatalf("国际侧 active/todayCheckedIn 不对: %+v", st)
+	}
+	if st.DailyCredit != 25 || st.TodayCredit != 25 || st.StreakDays != 1 {
+		t.Fatalf("国际侧基础数值不对: %+v", st)
+	}
+	if st.CumulativeDays != 1 || st.TotalCredits != 25 || st.TomorrowCredit != 25 {
+		t.Fatalf("国际侧累计字段没解析对: %+v", st)
+	}
+	if len(st.Milestones) != 3 || st.Milestones[0].Days != 3 || st.Milestones[0].Credit != 50 || st.Milestones[2].Days != 14 {
+		t.Fatalf("累计里程碑没解析对: %+v", st.Milestones)
+	}
+	if len(st.CheckinDates) != 1 || st.CheckinDates[0] != "2026-12-21" {
+		t.Fatalf("签到日期没解析对: %+v", st.CheckinDates)
+	}
+}
+
+func TestIntlRequestsCarryDesktopHeadersAndJSONBody(t *testing.T) {
+	type seen struct {
+		path, auth, uid, ua          string
+		domain, prod, ver, plat, rid string
+		length                       int64
+		body                         string
+	}
+	ch := make(chan seen, 1)
+	d, _ := newDeps(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		ch <- seen{
+			path: r.URL.Path, auth: r.Header.Get("Authorization"), uid: r.Header.Get("X-User-Id"),
+			ua: r.Header.Get("User-Agent"), domain: r.Header.Get("X-Domain"),
+			prod: r.Header.Get("X-Client-Product"), ver: r.Header.Get("X-Client-Version"),
+			plat: r.Header.Get("X-Client-Platform"), rid: r.Header.Get("X-Request-ID"),
+			length: r.ContentLength, body: string(b),
+		}
+		_, _ = io.WriteString(w, intlCheckedInBody)
+	})
+	d.Cred = func(*variant.Probe, variant.ID) (credential.Credential, error) {
+		return credential.Credential{Token: "tok-intl", UID: "uid-intl", Domain: "www.workbuddy.ai"}, nil
+	}
+
+	if _, err := Query(d, variant.Intl); err != nil {
+		t.Fatalf("Query(intl): %v", err)
+	}
+	s := <-ch
+	if s.path != "/v2/billing/meter/checkin-activity-status" {
+		t.Fatalf("国际侧路径不对: %s", s.path)
+	}
+	if s.auth != "Bearer tok-intl" || s.uid != "uid-intl" {
+		t.Fatalf("鉴权头不对: auth=%q uid=%q", s.auth, s.uid)
+	}
+	if !strings.Contains(s.ua, "WorkBuddyAI/") {
+		t.Fatalf("国际侧应当带 WorkBuddyAI 桌面端 UA，得到 %q", s.ua)
+	}
+	if s.domain != "www.workbuddy.ai" || s.prod != "workbuddy-ai" || s.ver == "" || s.plat == "" {
+		t.Fatalf("国际侧客户端头不齐: domain=%q prod=%q ver=%q plat=%q", s.domain, s.prod, s.ver, s.plat)
+	}
+	if len(s.rid) != 32 {
+		t.Fatalf("X-Request-ID 应为 32 位 hex，得到 %q", s.rid)
+	}
+	if s.body != "{}" {
+		t.Fatalf("国际侧请求体应为 {}，得到 %q（长度 %d）", s.body, s.length)
+	}
+}
+
+func TestClaimReadsIntlCredit(t *testing.T) {
+	// 2026-12-21 实测的国际侧领取回话。
+	const claimBody = `{"code":0,"msg":"OK","requestId":"x","data":{
+  "credit":25,"daily_credit":25,"bonus_credit":0,"streak_days":1,"cumulative_days":1,
+  "is_streak_day":false,"server_time":"2026-12-21 11:42:27","tomorrow_credit":25}}`
+	d, _ := newDeps(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "daily-checkin") {
+			_, _ = io.WriteString(w, claimBody)
+			return
+		}
+		_, _ = io.WriteString(w, intlCheckedInBody)
+	})
+
+	res, err := Claim(d, variant.Intl)
+	if err != nil {
+		t.Fatalf("Claim(intl): %v", err)
+	}
+	if res.AlreadyCheckedIn || res.Credit != 25 {
+		t.Fatalf("国际侧领取结果不对: %+v", res)
+	}
+	if res.Status == nil || res.Status.CumulativeDays != 1 {
+		t.Fatalf("领完应带回国际侧新状态: %+v", res.Status)
+	}
+}
+
+func TestClaimFallsBackToDailyPlusBonusCredit(t *testing.T) {
+	// 个别版本只在 data 里给 daily_credit / bonus_credit，不给合计的 credit。
+	d, _ := newDeps(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "daily-checkin") {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":{"daily_credit":25,"bonus_credit":5}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":null}`)
+	})
+
+	res, err := Claim(d, variant.Intl)
+	if err != nil {
+		t.Fatalf("Claim(intl): %v", err)
+	}
+	if res.AlreadyCheckedIn || res.Credit != 30 {
+		t.Fatalf("应按 daily_credit + bonus_credit 合计为 30，得到 %+v", res)
+	}
+}
+
+func TestClaimTreatsIntlAlreadyCheckedInCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"国际侧实测 10001 + HTTP 400", http.StatusBadRequest,
+			`{"code":10001,"msg":"今天已签到，请明天再来"}`},
+		{"历史/其他版本 1001", http.StatusBadRequest,
+			`{"code":1001,"msg":"今天已签到，请明天再来"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := newDeps(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "daily-checkin") {
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				_, _ = io.WriteString(w, intlCheckedInBody)
+			})
+			res, err := Claim(d, variant.Intl)
+			if err != nil {
+				t.Fatalf("已签过不该报错: %v", err)
+			}
+			if !res.AlreadyCheckedIn || res.Credit != 0 {
+				t.Fatalf("应标成已签过且不报积分: %+v", res)
+			}
+			if res.Status == nil || !res.Status.TodayCheckedIn {
+				t.Fatalf("已签过分支也应带回状态: %+v", res.Status)
+			}
+		})
+	}
+}
+
+func TestIntlStatusFallsBackWhenV2NotFound(t *testing.T) {
+	paths := make(chan string, 4)
+	d, _ := newDeps(t, func(w http.ResponseWriter, r *http.Request) {
+		paths <- r.URL.Path
+		switch r.URL.Path {
+		case "/v2/billing/meter/checkin-activity-status":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "404 page not found")
+		case "/billing/meter/checkin-activity-status":
+			_, _ = io.WriteString(w, intlCheckedInBody)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	st, err := Query(d, variant.Intl)
+	if err != nil {
+		t.Fatalf("Query(intl) 回退后应成功: %v", err)
+	}
+	if !st.Active {
+		t.Fatalf("回退路径拿到的状态应有效: %+v", st)
+	}
+	close(paths)
+	var got []string
+	for p := range paths {
+		got = append(got, p)
+	}
+	if len(got) != 2 || got[0] != "/v2/billing/meter/checkin-activity-status" || got[1] != "/billing/meter/checkin-activity-status" {
+		t.Fatalf("应当先试 /v2 再回退到不带 /v2 的路径，实际: %v", got)
+	}
+}
+
+func TestInactiveBusinessCodesAreNotErrors(t *testing.T) {
+	// 状态接口用业务码表达"活动没开"：按 active=false 处理，而不是报错。
+	for _, code := range []string{"1003", "12302"} {
+		d, _ := newDeps(t, reply(http.StatusOK, `{"code":`+code+`,"msg":"活动未开始"}`))
+		st, err := Query(d, variant.Intl)
+		if err != nil {
+			t.Fatalf("code %s 不应报错: %v", code, err)
+		}
+		if st.Active {
+			t.Fatalf("code %s 应视为没开活动: %+v", code, st)
+		}
+	}
+	// 领取时遇到同一个码：报一句人能看懂的话，而不是"领取成功"。
+	d, _ := newDeps(t, reply(http.StatusOK, `{"code":1003,"msg":"活动未开始"}`))
+	_, err := Claim(d, variant.Intl)
+	if err == nil || !strings.Contains(err.Error(), "没有开签到活动") {
+		t.Fatalf("领取遇活动未开应给出明确错误，得到 %v", err)
 	}
 }

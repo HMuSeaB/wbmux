@@ -59,8 +59,12 @@ func TestMultiCheckinEndpoints(t *testing.T) {
 			_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":{"active":true,"today_checked_in":false,"streak_days":2,"daily_credit":100,"today_credit":0,"week_checkin_days":1}}`)
 		case strings.HasSuffix(r.URL.Path, "daily-checkin"):
 			claimHits[auth]++
-			if auth != "Bearer tok-alt" {
-				t.Errorf("只应给未签的备用账号发领取请求，得到 %s", auth)
+			if auth != "Bearer tok-alt" && auth != "Bearer tok-intl" {
+				t.Errorf("只应给未签的账号（备用号/国际号）发领取请求，得到 %s", auth)
+			}
+			if auth == "Bearer tok-intl" {
+				_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":{"credit":25,"daily_credit":25,"bonus_credit":0}}`)
+				return
 			}
 			_, _ = io.WriteString(w, `{"code":0,"msg":"OK","data":{"credit":100}}`)
 		default:
@@ -73,7 +77,7 @@ func TestMultiCheckinEndpoints(t *testing.T) {
 		return checkin.Deps{Endpoint: up.URL}
 	}
 
-	// 1) 查询全部账号签到状态：每账号用各自 Token 独立查询；国际版只列账号并注明。
+	// 1) 查询全部账号签到状态：每账号用各自 Token 独立查询；国际版也走签到接口。
 	list := env.do(t, http.MethodGet, "/api/checkin/accounts", "", true)
 	if list.code != http.StatusOK {
 		t.Fatalf("多账号签到状态应 200，得到 %d: %s", list.code, list.body)
@@ -96,12 +100,12 @@ func TestMultiCheckinEndpoints(t *testing.T) {
 	if a := byID["acc_alt"]; a.Checkin == nil || a.Checkin.TodayCheckedIn || a.Checkin.StreakDays != 2 || a.Err != "" {
 		t.Errorf("备用号状态不对: %+v", a)
 	}
-	if a := byID["acc_intl"]; a.Checkin != nil || !strings.Contains(a.Note, "国际版") {
-		t.Errorf("国际账号应只列信息并注明无活动: %+v", a)
+	if a := byID["acc_intl"]; a.Err != "" || a.Checkin == nil || !a.Checkin.Active || a.Checkin.TodayCheckedIn || a.Checkin.StreakDays != 2 {
+		t.Errorf("国际账号也应查到签到状态: %+v", a)
 	}
 	mu.Lock()
-	if statusHits["Bearer tok-main"] == 0 || statusHits["Bearer tok-alt"] == 0 {
-		t.Errorf("两个国内账号都应按自己的 Token 查询状态，得到 %v", statusHits)
+	if statusHits["Bearer tok-main"] == 0 || statusHits["Bearer tok-alt"] == 0 || statusHits["Bearer tok-intl"] == 0 {
+		t.Errorf("三个账号都应按自己的 Token 查询状态，得到 %v", statusHits)
 	}
 	mu.Unlock()
 
@@ -177,12 +181,12 @@ func TestMultiCheckinEndpoints(t *testing.T) {
 		Failed  int `json:"failed"`
 	}
 	auto.decode(t, &autoRes)
-	if autoRes.Claimed != 1 || autoRes.Already != 1 || autoRes.Failed != 0 {
-		t.Errorf("自动签到汇总不对: %+v", autoRes)
+	if autoRes.Claimed != 2 || autoRes.Already != 1 || autoRes.Failed != 0 {
+		t.Errorf("自动签到汇总不对（国内备用号 + 国际号各领一次、主号已签）: %+v", autoRes)
 	}
 	mu.Lock()
-	if claimHits["Bearer tok-alt"] != 1 || len(claimHits) != 1 {
-		t.Errorf("自动签到只应领未签的备用号一次: %v", claimHits)
+	if claimHits["Bearer tok-alt"] != 1 || claimHits["Bearer tok-intl"] != 1 || len(claimHits) != 2 {
+		t.Errorf("自动签到只应领未签的备用号与国际号各一次: %v", claimHits)
 	}
 	mu.Unlock()
 

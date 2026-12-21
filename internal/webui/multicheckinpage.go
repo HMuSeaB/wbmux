@@ -12,9 +12,9 @@ import (
 
 // ---------- 多账号每日签到 ----------
 //
-// 学习 WorkBuddy Helper 的多账号签到模式：账号池里的每个国内版账号各自持有一份
-// 凭据，查询/领取按账号独立发起、并发执行；已签账号按幂等成功处理，不再重复领。
-// 国际版没有每日签到活动，只列出账号并注明。
+// 学习 WorkBuddy Helper 的多账号签到模式：账号池里的每个账号（国内版与国际版）
+// 各自持有一份凭据，查询/领取按账号独立发起、并发执行；已签账号按幂等成功
+// 处理，不再重复领。国际版自 2026-12-16 起也有每日签到活动，走同一对接口。
 
 func multiAccountLabel(id, nickname, uid string) string {
 	if nickname != "" {
@@ -132,7 +132,7 @@ func (s *Server) handleCheckinAccountsClaim(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// handleCheckinAccountsAuto 对所有国内账号执行自动签到：先查、今天未签才领。
+// handleCheckinAccountsAuto 对所有账号（国内版 + 国际版）执行自动签到：先查、今天未签才领。
 func (s *Server) handleCheckinAccountsAuto(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")

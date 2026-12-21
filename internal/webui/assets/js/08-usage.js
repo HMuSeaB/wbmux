@@ -1461,25 +1461,31 @@
       var freeCount = 0;
       var injectedCount = 0;
       var unaddedCount = 0;
+      var freeSelectedCount = 0;
 
       list.forEach(function (r) {
         var isFree = !!r.free;
         var isSel = isIntlModelSelected(r.id);
         if (isFree) freeCount++;
-        if (isFree || isSel) injectedCount++;
-        else unaddedCount++;
+        // 限免模型与付费模型一样按手动勾选注入，不再默认注入。
+        if (isSel) {
+          injectedCount++;
+          if (isFree) freeSelectedCount++;
+        } else {
+          unaddedCount++;
+        }
       });
 
       if (filterBtns["all"]) filterBtns["all"].textContent = "全部 (" + total + ")";
       if (filterBtns["free"]) filterBtns["free"].textContent = "限免 (" + freeCount + ")";
       if (filterBtns["injected"]) filterBtns["injected"].textContent = "已入国内端 (" + injectedCount + ")";
-      if (filterBtns["unadded"]) filterBtns["unadded"].textContent = "未入付费 (" + unaddedCount + ")";
+      if (filterBtns["unadded"]) filterBtns["unadded"].textContent = "未入 (" + unaddedCount + ")";
 
-      var paidCount = injectedCount - freeCount;
+      var paidCount = injectedCount - freeSelectedCount;
       if (statLabel) {
-        statLabel.textContent = "已选 " + paidCount + " 个付费注入";
+        statLabel.textContent = "已选 " + paidCount + " 个付费注入" + (freeSelectedCount ? (" · 限免 " + freeSelectedCount + " 个") : "");
       }
-      summaryEl.textContent = "国际模型库与快捷注入（" + total + " 个 · 已自选付费 " + paidCount + " 个）";
+      summaryEl.textContent = "国际模型库与快捷注入（" + total + " 个 · 已自选付费 " + paidCount + " 个" + (freeSelectedCount ? (" · 已选限免 " + freeSelectedCount + " 个") : "") + "）";
     }
 
     function applyFilter() {
@@ -1489,7 +1495,7 @@
         var r = item.data;
         var isFree = !!r.free;
         var isSel = isIntlModelSelected(r.id);
-        var isInjected = isFree || isSel;
+        var isInjected = isSel;
 
         var matchKw = true;
         if (kw) {
@@ -1502,7 +1508,7 @@
         var matchFilter = true;
         if (filterMode === "free") matchFilter = isFree;
         else if (filterMode === "injected") matchFilter = isInjected;
-        else if (filterMode === "unadded") matchFilter = (!isFree && !isSel);
+        else if (filterMode === "unadded") matchFilter = !isSel;
 
         card.style.display = (matchKw && matchFilter) ? "" : "none";
       });
@@ -1773,7 +1779,7 @@
       var isFree = !!r.free;
       var isCur = isCNModelCurated(r.id);
       var isSel = isIntl ? isIntlModelSelected(r.id) : isCNModelSelected(r.id);
-      var isInjected = isIntl ? (isFree || isSel) : isSel;
+      var isInjected = isSel;
 
       var meta = ["速度 " + (r.rate !== undefined ? r.rate.toFixed(2) : "0.00") + "x"];
       if (r.ctx) meta.push((r.ctx >= 1000000 ? (r.ctx / 1000000) + "M" : Math.round(r.ctx / 1000) + "K") + " 窗口");
@@ -1820,71 +1826,68 @@
         capsWrap.appendChild(renderModelRadarPill(r.id));
         foot.appendChild(capsWrap);
 
-        if (isFree) {
-          var freeTag = el("span", {
-            class: "btn-m-action free-default",
-            html: ICO("check", "ico-sm") + " 默认免积分注入",
-            title: "限时免费模型已被系统默认全自动注入到国内客户端，零成本使用"
-          });
-          foot.appendChild(freeTag);
-        } else {
-          var actBtnHtml = isSel
-            ? '<span class="act-added">' + ICO("check", "ico-sm") + ' 已加入国内端</span>' +
-              '<span class="act-remove">' + ICO("x", "ico-sm") + ' 移出国内端</span>'
-            : ICO("plus", "ico-sm") + ' 加入国内端';
+        // 限免模型与付费模型走同一套手动勾选注入（后端不再默认注入限免条目）。
+        var actBtnHtml = isSel
+          ? '<span class="act-added">' + ICO("check", "ico-sm") + ' 已加入国内端</span>' +
+            '<span class="act-remove">' + ICO("x", "ico-sm") + ' 移出国内端</span>'
+          : ICO("plus", "ico-sm") + ' 加入国内端';
 
-          var btnTitle = isSel
-            ? "已加入国内客户端自定义模型（鼠标移上点击即可从国内端移出）"
-            : (r.locked ? "加入国内客户端自定义模型（官方标注 " + (r.tierBadge || "需更高档位") + "，调用时消耗国际账号积分）" : "点击一键加入国内客户端自定义模型（调用时消耗国际账号积分）");
+        var btnTitle = isSel
+          ? "已加入国内客户端自定义模型（鼠标移上点击即可从国内端移出）"
+          : (isFree ? "限免模型同样需要手动勾选后才会注入国内客户端（调用不消耗积分）"
+            : (r.locked ? "加入国内客户端自定义模型（官方标注 " + (r.tierBadge || "需更高档位") + "，调用时消耗国际账号积分）"
+              : "点击一键加入国内客户端自定义模型（调用时消耗国际账号积分）"));
 
-          var actBtn = el("button", {
-            type: "button",
-            class: "btn-m-action" + (isSel ? " added" : ""),
-            html: actBtnHtml,
-            title: btnTitle
-          });
+        var actBtn = el("button", {
+          type: "button",
+          class: "btn-m-action" + (isSel ? " added" : ""),
+          html: actBtnHtml,
+          title: btnTitle
+        });
 
-          (function (modelItem, buttonEl, cardEl) {
-            buttonEl.addEventListener("click", function () {
-              if (buttonEl.disabled) return;
-              buttonEl.disabled = true;
-              buttonEl.textContent = "同步中…";
+        (function (modelItem, buttonEl, cardEl) {
+          buttonEl.addEventListener("click", function () {
+            if (buttonEl.disabled) return;
+            buttonEl.disabled = true;
+            buttonEl.textContent = "同步中…";
 
-              api("/api/custom-models/intl-selection", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ model: modelItem.id, action: "toggle" })
-              }).then(function (res) {
-                if (res && res.selected) {
-                  selectedIntlModels = res.selected;
-                }
-                var nowIn = isIntlModelSelected(modelItem.id);
-                buttonEl.disabled = false;
-                if (nowIn) {
-                  buttonEl.className = "btn-m-action added";
-                  buttonEl.innerHTML = '<span class="act-added">' + ICO("check", "ico-sm") + ' 已加入国内端</span>' +
-                                       '<span class="act-remove">' + ICO("x", "ico-sm") + ' 移出国内端</span>';
-                  buttonEl.title = "已加入国内客户端自定义模型（鼠标移上点击即可从国内端移出）";
-                  cardEl.classList.add("injected");
-                  toast("已加入国内客户端：" + (modelItem.name || modelItem.id) + "（费率 " + (modelItem.rate ? modelItem.rate.toFixed(2) + "x" : "标准") + "，重启客户端生效）", "ok");
-                } else {
-                  buttonEl.className = "btn-m-action";
-                  buttonEl.innerHTML = ICO("plus", "ico-sm") + " 加入国内端";
-                  buttonEl.title = "点击一键加入国内客户端自定义模型（调用时消耗国际账号积分）";
-                  cardEl.classList.remove("injected");
-                  toast("已从国内客户端移出：" + (modelItem.name || modelItem.id) + "（重启客户端生效）", "warn");
-                }
-                updateStatsAndFilters();
-                applyFilter();
-              }).catch(function (err) {
-                buttonEl.disabled = false;
-                toast("操作失败：" + err.message, "bad");
-              });
+            api("/api/custom-models/intl-selection", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ model: modelItem.id, action: "toggle" })
+            }).then(function (res) {
+              if (res && res.selected) {
+                selectedIntlModels = res.selected;
+              }
+              var nowIn = isIntlModelSelected(modelItem.id);
+              buttonEl.disabled = false;
+              if (nowIn) {
+                buttonEl.className = "btn-m-action added";
+                buttonEl.innerHTML = '<span class="act-added">' + ICO("check", "ico-sm") + ' 已加入国内端</span>' +
+                                     '<span class="act-remove">' + ICO("x", "ico-sm") + ' 移出国内端</span>';
+                buttonEl.title = "已加入国内客户端自定义模型（鼠标移上点击即可从国内端移出）";
+                cardEl.classList.add("injected");
+                var rateDesc = modelItem.free ? "限免 0.00x" : (modelItem.rate ? modelItem.rate.toFixed(2) + "x" : "标准");
+                toast("已加入国内客户端：" + (modelItem.name || modelItem.id) + "（" + rateDesc + "，重启客户端生效）", "ok");
+              } else {
+                buttonEl.className = "btn-m-action";
+                buttonEl.innerHTML = ICO("plus", "ico-sm") + " 加入国内端";
+                buttonEl.title = btnTitle;
+                cardEl.classList.remove("injected");
+                toast("已从国内客户端移出：" + (modelItem.name || modelItem.id) + "（重启客户端生效）", "warn");
+              }
+              updateStatsAndFilters();
+              applyFilter();
+            }).catch(function (err) {
+              buttonEl.disabled = false;
+              buttonEl.innerHTML = actBtnHtml;
+              buttonEl.title = btnTitle;
+              toast("操作失败：" + err.message, "bad");
             });
-          })(r, actBtn, card);
+          });
+        })(r, actBtn, card);
 
-          foot.appendChild(actBtn);
-        }
+        foot.appendChild(actBtn);
 
         card.appendChild(foot);
         cards.push({ card: card, data: r });
@@ -2330,166 +2333,6 @@
       });
     }
     intlCard.appendChild(intlSecPackages);
-
-    // 国际端成长中心连续活跃里程碑挂件 (Growth Center Streak)
-    if (intlLv.ok) {
-      var intlStreakSec = el("div", {
-        style: "background:rgba(255,255,255,0.02);border:1px solid var(--g4);border-radius:var(--r-sm);padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px"
-      });
-      var streakInfoBox = el("div", { style: "display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);min-width:0;flex:1 1 auto;overflow:hidden" }, [
-        el("svg", { class: "ico ico-sm", html: '<use href="#i-zap"/>' }),
-        el("span", { id: "intl-streak-text", style: "white-space:nowrap;overflow:hidden;text-overflow:ellipsis", text: "连续活跃：读取中…" })
-      ]);
-      var btnStreakAction = el("button", {
-        class: "ghost",
-        style: "padding:3px 10px;font-size:11px;height:auto;white-space:nowrap",
-        text: "刷新",
-        title: "连续活跃可阶梯领取 50/150 积分奖励"
-      });
-      var streakBtnGroup = el("div", { style: "display:flex;align-items:center;gap:6px;flex-shrink:0" });
-      // 按钮文案会随"今天跑过没"变化：自动任务在后台跑完后，
-      // 用户进来应该直接看到"今日已模拟"，而不是永远一个待点的按钮。
-      var btnSimulateAction = el("button", {
-        class: "primary",
-        style: "padding:3px 10px;font-size:11px;height:auto;white-space:nowrap",
-        html: '<svg class="ico ico-sm" aria-hidden="true" style="margin-right:3px"><use href="#i-zap"/></svg>模拟活跃 (+30c)',
-        title: "向国际后端发起免积分模拟对话并上报桌面链路事件，锁定次日 +30 积分每日活跃"
-      });
-
-      // applySimState 把"今天跑过没 / 自动是否开启"落到按钮和说明文字上。
-      // renderSimRecord 用落盘的摘要重绘结果卡（字段与实时返回一致）。
-      function renderSimRecord(box, rec) {
-        if (!box || !rec || !rec.model) return;
-        box.hidden = false;
-        box.style.display = "block";
-        box.innerHTML =
-          '<div style="background:rgba(217,119,87,0.06);border:1px solid rgba(217,119,87,0.25);border-radius:var(--r-sm);padding:12px 14px">' +
-            '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
-              '<span style="font-weight:600;color:var(--ok);display:flex;align-items:center;gap:5px;font-size:12.5px">' +
-                '<svg class="ico ico-sm"><use href="#i-check"/></svg> 模拟对话闭环达成（次日 +30 积分）' +
-              '</span>' +
-              '<span style="font-size:11px;color:var(--ink-3);font-family:var(--mono)">' +
-                (rec.at || "").replace("T", " ") + ' · 耗时 ' + rec.durationMs + 'ms（首字 ' + rec.ttftMs + 'ms）' +
-              '</span>' +
-            '</div>' +
-            '<div style="font-size:11.5px;color:var(--ink-2);margin-bottom:6px">' +
-              '<strong>调用模型：</strong><code style="color:var(--brand);font-size:12px">' + rec.model + '</code>' +
-            '</div>' +
-            (rec.reply
-              ? '<div style="font-size:11.5px;color:var(--ink-2);background:rgba(0,0,0,0.18);padding:8px 10px;border-radius:4px;margin-bottom:8px;line-height:1.5;font-style:italic">“' + rec.reply + '”</div>'
-              : '') +
-            (rec.reportNote
-              ? '<div style="font-size:11px;color:var(--ink-3);display:flex;align-items:center;gap:4px">' +
-                  '<svg class="ico ico-sm" style="color:var(--ok)"><use href="#i-check"/></svg> ' + rec.reportNote + '</div>'
-              : '') +
-            (rec.creditNote
-              ? '<div style="font-size:11px;color:var(--ink-3);margin-top:4px">💡 <strong>积分说明：</strong>' + rec.creditNote + '</div>'
-              : '') +
-          '</div>';
-      }
-
-      function applySimState(st) {
-        if (!st) return;
-        if (st.today) {
-          btnSimulateAction.innerHTML = '<svg class="ico ico-sm" aria-hidden="true" style="margin-right:3px"><use href="#i-check"/></svg>今日已模拟';
-          btnSimulateAction.className = "ghost";
-          btnSimulateAction.title = "今天已完成模拟活跃（" + (st.lastDay || "") + "），官方次日发放 +30 积分。明天 " + (st.nextAt || "08:00") + " 后自动再跑。";
-        } else {
-          btnSimulateAction.innerHTML = '<svg class="ico ico-sm" aria-hidden="true" style="margin-right:3px"><use href="#i-zap"/></svg>模拟活跃 (+30c)';
-          btnSimulateAction.className = "primary";
-          btnSimulateAction.title = st.auto
-            ? "今天还没跑。自动任务会在 08:00 后执行（下次 " + (st.nextAt || "") + "）"
-            : "自动任务已关闭（~/.wbmux/intl-sim-off），点这里手动执行";
-        }
-        var hint = document.getElementById("intl-sim-hint");
-        if (hint) {
-          hint.textContent = st.today
-            ? "今日已模拟" + (st.lastDay ? "（" + st.lastDay + "）" : "") + " · 次日发 +30 积分"
-            : (st.auto ? "今日待模拟 · 自动执行中" : "今日待模拟 · 自动已关闭");
-        }
-      }
-      applySimState(null);
-      var intlSimulateResultCard = el("div", {
-        id: "intl-simulate-result-card",
-        style: "display:none;margin-top:8px"
-      });
-      btnSimulateAction.onclick = function () {
-        runIntlActiveSimulation(btnSimulateAction, intlSimulateResultCard, function () {
-          api("/api/growth/intl/simulate-active").then(applySimState).catch(function () {});
-        });
-      };
-      streakBtnGroup.appendChild(btnSimulateAction);
-      streakBtnGroup.appendChild(btnStreakAction);
-      intlStreakSec.appendChild(streakInfoBox);
-      intlStreakSec.appendChild(streakBtnGroup);
-      intlCard.appendChild(intlStreakSec);
-      // 模拟活跃状态单独占一行：并进上面的 streak 行会把中文挤成竖排
-      // （2026-11-21 实测 513px 宽时「已连签3天」每个字各占一行）。
-      intlCard.appendChild(el("div", {
-        id: "intl-sim-hint",
-        style: "font-size:11px;color:var(--ink-3);margin:6px 2px 0;line-height:1.5",
-        text: ""
-      }));
-      intlCard.appendChild(intlSimulateResultCard);
-
-      // 先问一句"今天模拟过没有"，让按钮文案立刻正确；
-      // 顺带回显上一次的结果卡——以前它只活在内存里，切页就没了。
-      api("/api/growth/intl/simulate-active").then(function (st) {
-        applySimState(st);
-        if (st && st.last) renderSimRecord(intlSimulateResultCard, st.last);
-      }).catch(function () {});
-
-      // 异步拉取 Streak 状态
-      api("/api/growth/streak").then(function (st) {
-        var days = st.days || 0;
-        var nextTierRemaining = st.nextTierRemaining || 0;
-        var claimableTier = null;
-        if (st.tiers && st.tiers.length) {
-          st.tiers.forEach(function (t) {
-            if (t.status === "claimable" && t.credit > 0) {
-              claimableTier = t;
-            }
-          });
-        }
-
-        var textEl = document.getElementById("intl-streak-text");
-        if (claimableTier) {
-          if (textEl) textEl.textContent = "🎉 连续活跃 " + days + " 天 · 可领 " + claimableTier.credit + " 积分！";
-          btnStreakAction.className = "btn-hero";
-          btnStreakAction.textContent = "一键领 " + claimableTier.credit + " 积分";
-          btnStreakAction.onclick = function () {
-            btnStreakAction.disabled = true;
-            btnStreakAction.textContent = "领取中…";
-            api("/api/growth/redeem", {
-              method: "POST",
-              body: JSON.stringify({ tier: claimableTier.tier })
-            }).then(function (r) {
-              toast("成功领取 " + r.granted + " 积分！", "ok");
-              loadUsage(true, true);
-            }).catch(function (e) {
-              toast(e.message, "bad");
-              btnStreakAction.disabled = false;
-              btnStreakAction.textContent = "重试领取";
-            });
-          };
-        } else {
-          var desc = days > 0 ? ("已连签 " + days + " 天") : "日常问答自动累积活跃";
-          if (nextTierRemaining > 0) {
-            desc += " · 距下级奖励剩 " + nextTierRemaining + " 天";
-          }
-          if (textEl) textEl.textContent = desc;
-          btnStreakAction.textContent = "查看明细";
-          btnStreakAction.onclick = function () {
-            showAssetDetailsModal("intl", intlLv);
-          };
-        }
-      }).catch(function () {
-        var textEl = document.getElementById("intl-streak-text");
-        if (textEl) textEl.textContent = "日常对话自动点亮活跃";
-        btnStreakAction.textContent = "明细";
-        btnStreakAction.onclick = function () { showAssetDetailsModal("intl", intlLv); };
-      });
-    }
 
     // 🔥 限时免费大模型挂件专区 (Featured Promos)
     var promoSec = el("div", {});

@@ -69,8 +69,8 @@ func resolveSide(s string) variant.ID {
 	return ""
 }
 
-// ListStatuses 查询账号池中所有账号的签到状态（国内版走签到接口；
-// 国际版没有每日签到活动，只列账号信息并注明）。
+// ListStatuses 查询账号池中所有账号的签到状态（国内版与国际版都走各自档位的
+// 签到接口；每个账号用自己保存的凭据，不依赖当前活跃账号）。
 func ListStatuses(p *variant.Probe, deps checkin.Deps) []AccountStatus {
 	if deps.Probe == nil {
 		deps.Probe = p
@@ -99,20 +99,20 @@ func ListStatuses(p *variant.Probe, deps checkin.Deps) []AccountStatus {
 	for i := range out {
 		st := &out[i]
 		side := resolveSide(st.Side)
-		if side != variant.CN {
-			st.Note = "国际版没有每日签到活动（每日活跃请见成长中心）"
+		if side == "" {
+			st.Note = "未知档位：" + st.Side
 			continue
 		}
 		wg.Add(1)
-		go func(st *AccountStatus) {
+		go func(st *AccountStatus, side variant.ID) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			acc, _, rerr := credential.EnsureFreshAccount(ctx, hc, p, variant.CN, st.ID, 5*time.Minute)
+			acc, _, rerr := credential.EnsureFreshAccount(ctx, hc, p, side, st.ID, 5*time.Minute)
 			if rerr != nil {
 				// 刷新失败不直接判死：旧 Token 也许只是还没过期，继续试一次。
 				st.Note = "Token 保鲜失败：" + rerr.Error()
-				old, ferr := credential.FindAccount(p, variant.CN, st.ID)
+				old, ferr := credential.FindAccount(p, side, st.ID)
 				if ferr != nil {
 					st.Err = ferr.Error()
 					return
@@ -124,19 +124,20 @@ func ListStatuses(p *variant.Probe, deps checkin.Deps) []AccountStatus {
 				st.Nickname = acc.Nickname
 			}
 			cred := credential.CredentialOfAccount(acc)
-			cs, err := checkin.QueryWithCred(deps, variant.CN, cred)
+			cs, err := checkin.QueryWithCred(deps, side, cred)
 			if err != nil {
 				st.Err = err.Error()
 				return
 			}
 			st.Checkin = &cs
-		}(st)
+		}(st, side)
 	}
 	wg.Wait()
 	return out
 }
 
-// Claim 对指定账号运行签到领取（幂等）。国际账号返回 skipped=inactive。
+// Claim 对指定账号运行签到领取（幂等）。国内版与国际版账号都按各自档位走
+// 签到接口；只有活动没开（active=false）时才由底层返回 skipped=inactive。
 func Claim(p *variant.Probe, deps checkin.Deps, refs []Ref) []ClaimOutcome {
 	if deps.Probe == nil {
 		deps.Probe = p
@@ -162,15 +163,9 @@ func Claim(p *variant.Probe, deps checkin.Deps, refs []Ref) []ClaimOutcome {
 			}
 			o.UID = acc.UID
 			o.Nickname = acc.Nickname
-			if side != variant.CN {
-				o.Skipped = "inactive"
-				o.Note = "国际版没有每日签到活动（每日活跃请见成长中心）"
-				o.OK = true
-				return
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			fresh, _, rerr := credential.EnsureFreshAccount(ctx, hc, p, variant.CN, acc.ID, 5*time.Minute)
+			fresh, _, rerr := credential.EnsureFreshAccount(ctx, hc, p, side, acc.ID, 5*time.Minute)
 			if rerr == nil {
 				acc = &fresh
 				o.UID = acc.UID
@@ -179,7 +174,7 @@ func Claim(p *variant.Probe, deps checkin.Deps, refs []Ref) []ClaimOutcome {
 				}
 			}
 			cred := credential.CredentialOfAccount(*acc)
-			res, err := checkin.ClaimWithCred(deps, variant.CN, cred)
+			res, err := checkin.ClaimWithCred(deps, side, cred)
 			if err != nil {
 				o.Error = err.Error()
 				return
@@ -195,33 +190,49 @@ func Claim(p *variant.Probe, deps checkin.Deps, refs []Ref) []ClaimOutcome {
 	return out
 }
 
-// AutoClaimAll 对所有国内账号执行“先查、今天未签才领”的自动签到（幂等）。
-// 已签账号会被标为 AlreadyCheckedIn 并写入 Skipped="already"，不会再发领取请求。
+// AutoClaimAll 对所有账号（国内版 + 国际版）执行“先查、今天未签才领”的自动
+// 签到（幂等）。已签账号会被标为 AlreadyCheckedIn 并写入 Skipped="already"，
+// 不会再发领取请求。
 func AutoClaimAll(p *variant.Probe, deps checkin.Deps) []ClaimOutcome {
 	if deps.Probe == nil {
 		deps.Probe = p
 	}
 	hc := freshHTTP(deps)
-	accounts, err := credential.ListAccounts(p, variant.CN)
-	if err != nil {
-		return []ClaimOutcome{{Side: string(variant.CN), Error: err.Error()}}
+	type job struct {
+		side variant.ID
+		acc  credential.Account
 	}
-	out := make([]ClaimOutcome, len(accounts))
+	var jobs []job
+	var out []ClaimOutcome
+	for _, side := range []variant.ID{variant.CN, variant.Intl} {
+		accounts, err := credential.ListAccounts(p, side)
+		if err != nil {
+			// 一侧账号库读不出来不该拖累另一侧，如实记一条失败。
+			out = append(out, ClaimOutcome{Side: string(side), Error: err.Error()})
+			continue
+		}
+		for _, acc := range accounts {
+			jobs = append(jobs, job{side: side, acc: acc})
+		}
+	}
+	outcomes := make([]ClaimOutcome, len(jobs))
 	var wg sync.WaitGroup
-	for i, acc := range accounts {
-		out[i] = ClaimOutcome{
-			Side:     string(variant.CN),
-			ID:       acc.ID,
-			UID:      acc.UID,
-			Nickname: acc.Nickname,
+	for i, j := range jobs {
+		outcomes[i] = ClaimOutcome{
+			Side:     string(j.side),
+			ID:       j.acc.ID,
+			UID:      j.acc.UID,
+			Nickname: j.acc.Nickname,
 		}
 		wg.Add(1)
-		go func(idx int, acc credential.Account) {
+		go func(idx int, j job) {
 			defer wg.Done()
-			o := &out[idx]
+			o := &outcomes[idx]
+			acc := j.acc
+			side := j.side
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			fresh, _, rerr := credential.EnsureFreshAccount(ctx, hc, p, variant.CN, acc.ID, 5*time.Minute)
+			fresh, _, rerr := credential.EnsureFreshAccount(ctx, hc, p, side, acc.ID, 5*time.Minute)
 			if rerr == nil {
 				acc = fresh
 				o.UID = acc.UID
@@ -230,7 +241,7 @@ func AutoClaimAll(p *variant.Probe, deps checkin.Deps) []ClaimOutcome {
 				}
 			}
 			cred := credential.CredentialOfAccount(acc)
-			st, err := checkin.QueryWithCred(deps, variant.CN, cred)
+			st, err := checkin.QueryWithCred(deps, side, cred)
 			if err != nil {
 				o.Error = "查询失败：" + err.Error()
 				return
@@ -250,7 +261,7 @@ func AutoClaimAll(p *variant.Probe, deps checkin.Deps) []ClaimOutcome {
 				o.Status = &st
 				return
 			}
-			res, err := checkin.ClaimWithCred(deps, variant.CN, cred)
+			res, err := checkin.ClaimWithCred(deps, side, cred)
 			if err != nil {
 				o.Error = err.Error()
 				return
@@ -269,8 +280,8 @@ func AutoClaimAll(p *variant.Probe, deps checkin.Deps) []ClaimOutcome {
 					o.Message = "领取成功（未回报积分数）"
 				}
 			}
-		}(i, acc)
+		}(i, j)
 	}
 	wg.Wait()
-	return out
+	return append(out, outcomes...)
 }

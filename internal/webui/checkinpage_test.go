@@ -127,8 +127,8 @@ func TestCheckinTargetSelection(t *testing.T) {
 		{"?host=cn", "cn"},
 		{"?host=intl", "intl"},
 		{"?host=INTL", "intl"},
-		// 认不出的一律退回国内侧：签到只在国内侧开放，乱填时给国际侧
-		// 会得到一句"没有活动"，看起来像功能坏了。
+		// 认不出的一律退回国内侧：这一页顶部的单账号状态一直对应国内版账号，
+		// 乱填时退回默认档位而不是猜一个。
 		{"?host=weird", "cn"},
 	}
 	for _, tc := range cases {

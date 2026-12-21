@@ -20,9 +20,9 @@ import (
 // 如果让两者共用一个不带参数的默认命令，就等于把写操作藏在"我只看一眼"里。
 // 所以默认只查，要领必须显式敲 `claim`——和界面上那个按钮是同一个道理。
 //
-// 另外：默认只看国内侧。签到只在国内侧开放（国际侧接口在但 active=false），
-// 默认走"自动探测到哪套就用哪套"会在只装了国际版的机器上给出一句
-// "没有活动"，让人以为是功能坏了。要查国际侧得显式 --host intl。
+// 另外：默认只看国内侧。两侧现在都有签到，但单账号这一路默认仍是国内版
+// 当前凭据（与界面顶部「每日签到」一致）；要查国际侧得显式 --host intl，
+// 或加 --all 一次看两侧账号池。
 func cmdCheckin(args []string) error {
 	f := newFlags()
 	c := addCommon(f)
@@ -42,18 +42,19 @@ func cmdCheckin(args []string) error {
 		fmt.Fprint(u.w, `用法：
   wbmux checkin              查看当前账号签到状态（只读）
   wbmux checkin claim        领取当前账号今天的积分（会真的动账号状态）
-  wbmux checkin --all        查看账号池全部账号的签到状态（只读）
-  wbmux checkin claim --all  为账号池全部国内账号领取今日积分（幂等）
+  wbmux checkin --all        查看账号池全部账号的签到状态（只读，国内+国际）
+  wbmux checkin claim --all  为账号池全部账号领取今日积分（幂等，国内+国际）
 
 选项:
-  --host <cn|intl>   查哪一侧（默认 cn）。签到只在国内侧开放。
-  --all              对多账号池全部账号操作（国际版仅列出，无签到活动）
+  --host <cn|intl>   查哪一侧（默认 cn）。两侧都有签到活动。
+  --all              对多账号池全部账号操作（国内版与国际版都支持）
   --json             原样输出 JSON，便于脚本消费
 
 说明:
   · 领取是幂等的：今天已经签过时如实回报"已签过"，不会多领，也不算失败。
   · 国内版凭据是加密信封，本命令会启动一次客户端主程序借它的运行时解开。
-  · 国际侧没有这个活动（接口在，active=false）。
+  · 国际版（WorkBuddy AI）签到 2026-12-16 起开放：每日 25/50/100/200 积分，
+    当月累计 3/7/14 天有额外奖励，积分当月有效。
 `)
 		return nil
 	}
@@ -77,9 +78,13 @@ func cmdCheckin(args []string) error {
 	probe := variant.DefaultProbe()
 
 	// 目标档位：默认国内侧，显式指定才换。
+	//
+	// 这里按名字直接解析，**不要求本机装过对应客户端**：国际版凭据存在 wbmux
+	// 自己的账号池（accounts_intl.json）里，没装国际版客户端也能查/领国际侧签到。
+	// 国内侧的加密信封解不开时，凭据层会给出可操作的原因。
 	id := variant.CN
 	if h := strings.TrimSpace(*c.host); h != "" {
-		parsed, _, err := resolveHost(cfg, h, *c.exe, probe)
+		parsed, err := variant.Parse(h)
 		if err != nil {
 			return err
 		}
@@ -231,7 +236,7 @@ func printClaimOutcomes(u *ui, outcomes []multicheckin.ClaimOutcome) {
 			u.kv(label, "失败："+o.Error)
 		case o.Skipped == "inactive":
 			skipped++
-			u.kv(label, "跳过：国际版没有每日签到活动")
+			u.kv(label, "跳过：该账号没有开签到活动")
 		case o.AlreadyCheckedIn:
 			already++
 			msg := o.Message
@@ -277,8 +282,8 @@ func printCheckinStatus(u *ui, id variant.ID, st checkin.Status) {
 
 	if !st.Active {
 		u.warn("这一侧没有开签到活动。")
-		// 国际侧就是这个情况，说清"不是坏了"，免得用户去折腾凭据。
-		u.hint("签到目前只在国内版开放；国际版接口在，但活动没开。")
+		// 活动下线或该账号不在活动范围时就是这个情况，说清"不是坏了"，免得用户去折腾凭据。
+		u.hint("账号可能不在当期签到活动范围内，或活动已下线；可用 --host 换一侧再查。")
 		return
 	}
 
@@ -288,6 +293,9 @@ func printCheckinStatus(u *ui, id variant.ID, st checkin.Status) {
 		u.kv("今日", "还没签，跑 `wbmux checkin claim` 领取")
 	}
 	u.kv("连签", fmt.Sprintf("%d 天", st.StreakDays))
+	if st.CumulativeDays > 0 || st.TotalCredits > 0 {
+		u.kv("本月累计", fmt.Sprintf("%d 天，已得 %d 积分", st.CumulativeDays, st.TotalCredits))
+	}
 	u.kv("每日积分", fmt.Sprintf("%d", st.DailyCredit))
 	if st.WeekCheckinDays > 0 {
 		u.kv("本周已签", fmt.Sprintf("%d 天", st.WeekCheckinDays))
@@ -296,6 +304,20 @@ func printCheckinStatus(u *ui, id variant.ID, st checkin.Status) {
 	if st.StreakBonusDays > 0 || st.StreakBonusCredit > 0 {
 		u.kv("连签奖励", fmt.Sprintf("还差 %d 天，送 %d 天 %d 积分",
 			st.NextStreakDay, st.StreakBonusDays, st.StreakBonusCredit))
+	}
+	if len(st.Milestones) > 0 {
+		var parts []string
+		for _, m := range st.Milestones {
+			mark := "未达成"
+			if m.Claimed {
+				mark = "已发"
+			}
+			parts = append(parts, fmt.Sprintf("%d 天 +%d（%s）", m.Days, m.Credit, mark))
+		}
+		u.kv("累计奖励", strings.Join(parts, " · "))
+	}
+	if st.TomorrowCredit > 0 {
+		u.kv("明日预计", fmt.Sprintf("%d 积分", st.TomorrowCredit))
 	}
 	if len(st.CheckinDates) > 0 {
 		u.kv("最近一次", st.CheckinDates[0])

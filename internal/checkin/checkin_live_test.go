@@ -61,7 +61,7 @@ func TestLiveQueryCN(t *testing.T) {
 		st.Active, st.TodayCheckedIn, st.StreakDays, st.DailyCredit, st.TodayCredit, st.WeekCheckinDays)
 }
 
-func TestLiveQueryIntlReportsInactive(t *testing.T) {
+func TestLiveQueryIntl(t *testing.T) {
 	if os.Getenv("WBMUX_LIVE_PROBE") != "1" {
 		t.Skip("联调用例：设 WBMUX_LIVE_PROBE=1 才跑")
 	}
@@ -70,17 +70,19 @@ func TestLiveQueryIntlReportsInactive(t *testing.T) {
 		t.Skipf("本机没有可用的国际侧登录态：%v", err)
 	}
 
-	// 这条是给"界面别给国际侧摆一个永远空的签到页"提供依据的：
-	// 国际侧接口在、活动没开。
+	// 国际侧自 2026-12-16 起开放签到（每日 25/50/100/200 积分，当月累计 3/7/14
+	// 天有额外奖励）。这里只报读数；若某个环境/账号没开活动，active=false 也算正常。
 	st, err := Query(Deps{Probe: p}, variant.Intl)
 	if err != nil {
 		t.Fatalf("Query(intl): %v", err)
 	}
-	if st.Active {
-		t.Logf("注意：国际侧现在 active=true，界面可以给国际侧也放签到入口了")
-	} else {
-		t.Logf("国际侧确认没开签到活动（active=false），界面只该给国内侧入口")
+	if !st.Active {
+		t.Logf("国际侧当前 active=false（该账号/环境没开签到活动）")
+		return
 	}
+	t.Logf("国际侧：active=%v 今日已签=%v 连签=%d 天 本月累计=%d 天 每日=%d 今日=%d 累计已得=%d 里程碑=%d 档",
+		st.Active, st.TodayCheckedIn, st.StreakDays, st.CumulativeDays,
+		st.DailyCredit, st.TodayCredit, st.TotalCredits, len(st.Milestones))
 }
 
 func TestLiveClaimIsIdempotent(t *testing.T) {

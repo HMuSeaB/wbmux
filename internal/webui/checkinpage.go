@@ -22,11 +22,11 @@ import (
 // 时候被改掉。所以：进页面只查询，领取必须点按钮，点了之后把结果如实回报
 // （领到多少 / 今天已经签过了）。这与 internal/checkin 的分包理由是同一条。
 //
-// # 为什么默认只给国内侧
+// # 为什么默认给国内侧
 //
-// 签到只在国内侧开放（国际侧接口在、active=false，见 internal/checkin 的
-// 包注释）。界面仍允许指定档位，但默认是 cn；不给国际侧单开一页，是因为
-// 那会是一个永远显示"没有活动"的页面。
+// 两侧现在都有签到活动（国际侧 2026-12-16 起开放），但这一页顶部只显示
+// 当前档位（默认国内版）的单账号状态；多账号区块会把两侧账号池一起列出并
+// 各自查询/领取。界面仍允许指定档位（?host=intl），认不出的值退回国内侧。
 
 // handleCheckin 查一侧的签到状态。只读。
 func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
@@ -206,8 +206,8 @@ func autoCheckinOn(cfg config.Config) bool {
 
 // checkinTarget 把界面传来的档位名转成 id。
 //
-// 认不出就退回国内侧，而不是"自动探测到哪套就用哪套"：探测到只装了国际版的
-// 机器上会得到一句"没有活动"，看起来像功能坏了。要查国际侧得显式传。
+// 认不出就退回国内侧，而不是"自动探测到哪套就用哪套"：这一页顶部的单账号
+// 状态一直对应国内版当前账号。要查国际侧得显式传 host=intl。
 func checkinTarget(host string) variant.ID {
 	if strings.EqualFold(strings.TrimSpace(host), string(variant.Intl)) {
 		return variant.Intl
