@@ -789,7 +789,20 @@ func TestHandleOpenFolder(t *testing.T) {
 		t.Fatalf("不存在路径应返回 404，得到 %d", gotMissing.code)
 	}
 
-	// 5. 存在且合法的临时目录测试（不真唤起窗口，测试路径解析及成功响应）
+	// 5. 存在且合法的临时目录测试：必须打桩，不能真唤起资源管理器。
+	//
+	// 2026-12-22 真实副作用：以前这里直接调 explorer.exe 打开 t.TempDir()，
+	// 临时目录很快被清掉，Explorer 找不到就退到「文档」文件夹弹出来——
+	// 每跑一次 go test ./internal/webui 桌面就多一个文档资源管理器窗口。
+	var openedPath string
+	var openedDir bool
+	oldOpener := explorerOpener
+	explorerOpener = func(path string, isDir bool) error {
+		openedPath, openedDir = path, isDir
+		return nil
+	}
+	defer func() { explorerOpener = oldOpener }()
+
 	tempDir := t.TempDir()
 	var res struct {
 		OK   bool   `json:"ok"`
@@ -798,6 +811,9 @@ func TestHandleOpenFolder(t *testing.T) {
 	e.do(t, http.MethodPost, "/api/open-folder", fmt.Sprintf(`{"path":%q}`, tempDir), true).decode(t, &res)
 	if !res.OK {
 		t.Errorf("打开合法目录应返回 ok: true")
+	}
+	if openedPath != tempDir || !openedDir {
+		t.Errorf("应把目录交给资源管理器打开，得到 path=%q isDir=%v", openedPath, openedDir)
 	}
 }
 

@@ -263,6 +263,9 @@ func (s *Server) freeCards(side string, codes []string) []usage.FreeCard {
 	if len(codes) == 0 {
 		return nil
 	}
+	if s.freeCardsFn != nil {
+		return s.freeCardsFn(side, codes)
+	}
 	freeCardsCache.mu.Lock()
 	defer freeCardsCache.mu.Unlock()
 	if time.Since(freeCardsCache.at) < freeCardsTTL {
@@ -371,38 +374,47 @@ func (s *Server) embedQuotaFor(lastModel string) *embedQuota {
 		case pkg.CycleEndTime != "":
 			row.CycleText = "到期 " + pkg.CycleEndTime
 		}
-		if pkg.Kind == "bonus" {
-			// 国内是"平台奖励积分"：多张卡各自独立到期，合并成一行会丢掉
-			// "哪张快没了"。逐张列出，但只放确定的容量——官方汇总接口不给
-			// 到期时刻，代码里的 30 天是按发放规则估的，不能当真实值展示。
-			var codes []string
-			for _, p := range accounts[side].Packages {
-				if p.Kind == "bonus" && p.Code != "" {
-					codes = append(codes, p.Code)
+		// 赠送包按侧逐张列：只要这一侧存在 bonus 包就拉卡明细，不能只看
+		// 合并主包的 Kind——国际侧同时有 0/100 订阅包和赠送包时，mainPackage
+		// 会把 Kind 合并成 subscription，旧判断跳过全部赠送卡，面板的国际
+		// 到期列表就整个消失了（2026-12-22 用户截图：WebUI 有、面板没有）。
+		// 只放确定的容量与真实到期时刻，官方汇总接口那个 30 天估算不展示。
+		var codes []string
+		seenCode := map[string]bool{}
+		for _, p := range accounts[side].Packages {
+			if p.Kind == "bonus" && p.Code != "" && !seenCode[p.Code] {
+				seenCode[p.Code] = true
+				codes = append(codes, p.Code)
+			}
+		}
+		for _, c := range s.freeCards(side, codes) {
+			if c.Total <= 0 {
+				continue
+			}
+			card := embedQuotaCard{
+				Total:  c.Total,
+				Remain: c.Remain,
+				Used:   c.Used,
+				Reason: c.Reason,
+			}
+			card.Percent = math.Round(c.Remain/c.Total*1000) / 10
+			if c.EndMs > 0 {
+				card.ExpiresAt = c.CycleEnd
+				card.DaysLeft = int(math.Ceil(time.Until(time.UnixMilli(c.EndMs)).Hours() / 24))
+				if card.DaysLeft < 0 {
+					card.DaysLeft = 0
 				}
 			}
-			for _, c := range s.freeCards(side, codes) {
-				card := embedQuotaCard{
-					Total:  c.Total,
-					Remain: c.Remain,
-					Used:   c.Used,
-					Reason: c.Reason,
-				}
-				card.Percent = math.Round(c.Remain/c.Total*1000) / 10
-				if c.EndMs > 0 {
-					card.ExpiresAt = c.CycleEnd
-					card.DaysLeft = int(math.Ceil(time.Until(time.UnixMilli(c.EndMs)).Hours() / 24))
-					if card.DaysLeft < 0 {
-						card.DaysLeft = 0
-					}
-				}
-				row.Cards = append(row.Cards, card)
-			}
+			row.Cards = append(row.Cards, card)
+		}
+		if len(row.Cards) > 0 {
 			row.CycleText = ""
-		} else if d := resetsInDays(pkg); d > 0 {
-			// 订阅包按自然月重置，月末是算得准的，天数照常给。
-			row.DaysLeft = d
-			row.Expiring = d <= expiringDays
+		} else if pkg.Kind != "bonus" {
+			if d := resetsInDays(pkg); d > 0 {
+				// 订阅包按自然月重置，月末是算得准的，天数照常给。
+				row.DaysLeft = d
+				row.Expiring = d <= expiringDays
+			}
 		}
 		out.Packages = append(out.Packages, row)
 	}

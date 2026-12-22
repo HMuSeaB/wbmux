@@ -762,3 +762,72 @@ func TestEmbedShowsExpiryTime(t *testing.T) {
 		t.Error("embed.html 缺少 24 小时内到期的提醒行")
 	}
 }
+
+// TestEmbedQuotaForAttachesBonusCardsForMixedSide 钉住面板的国际赠送卡列表：
+// 国际侧同时有订阅包与赠送包时，mainPackage 的 Kind 合并成 subscription，
+// 旧代码因此跳过全部赠送卡，面板里"国际 · N 张卡"整块消失（2026-12-22 用户：
+// WebUI 所有账号额度有、面板没有）。
+func TestEmbedQuotaForAttachesBonusCardsForMixedSide(t *testing.T) {
+	s := newQuotaTestServer(t)
+	s.liveAccountsFn = func(*variant.Probe) map[string]*usage.LiveAccount {
+		return map[string]*usage.LiveAccount{
+			"cn": {OK: true, Packages: []usage.LivePackage{
+				{Code: "cn-bonus", Kind: "bonus", Total: 100, Remain: 50},
+			}},
+			"intl": {OK: true, Packages: []usage.LivePackage{
+				{Code: "bonus-a", Kind: "bonus", Total: 30, Remain: 0, Used: 30},
+				{Code: "sub-code", Kind: "subscription", Total: 100, Remain: 0, CycleEndTime: "2026-12-31 23:59:59"},
+				{Code: "bonus-b", Kind: "bonus", Total: 25, Remain: 25},
+			}},
+		}
+	}
+	gotCodes := map[string][]string{}
+	s.freeCardsFn = func(side string, codes []string) []usage.FreeCard {
+		gotCodes[side] = append([]string(nil), codes...)
+		if side != "intl" {
+			return nil
+		}
+		return []usage.FreeCard{
+			{Code: "bonus-a", Total: 30, Remain: 0, Used: 30, CycleEnd: "2026-12-23 04:30:59", EndMs: 1797971459000},
+			{Code: "bonus-a", Total: 30, Remain: 0, Used: 30, CycleEnd: "2026-12-24 07:02:12", EndMs: 1798066932000},
+			{Code: "bonus-b", Total: 25, Remain: 25, Used: 0, CycleEnd: "2026-12-31 23:59:59", EndMs: 1798732799000},
+		}
+	}
+	q := s.embedQuotaFor("")
+	if q == nil || len(q.Packages) != 2 {
+		t.Fatalf("应有两档，得到 %+v", q)
+	}
+	intl := q.Packages[1]
+	if intl.Side != "intl" || len(intl.Cards) != 3 {
+		t.Fatalf("国际档应带 3 张赠送卡（含余额为 0 的未到期卡），得到 %+v", intl)
+	}
+	if intl.Cards[0].ExpiresAt != "2026-12-23 04:30:59" || intl.Cards[0].Remain != 0 {
+		t.Errorf("23 号到期的 0 余额卡应保留: %+v", intl.Cards[0])
+	}
+	if intl.CycleText != "" {
+		t.Errorf("有逐张卡时不应再塞订阅周期文案: %q", intl.CycleText)
+	}
+	// 只给 bonus 包请求明细；订阅包不送进免费卡接口。
+	for _, code := range gotCodes["intl"] {
+		if code == "sub-code" {
+			t.Errorf("订阅包 code 不应进入 free-packages 明细请求: %v", gotCodes["intl"])
+		}
+	}
+	if len(gotCodes["intl"]) != 2 {
+		t.Errorf("国际侧应只请求两个 bonus code，得到 %v", gotCodes["intl"])
+	}
+}
+
+func TestEmbedCreditGroupsHideExhausted(t *testing.T) {
+	raw, err := assets.ReadFile("assets/embed.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	if !strings.Contains(page, "return g.total - g.used > 0;") {
+		t.Error("面板应继续隐藏已用尽的到期组（余额为 0 的卡不占位）")
+	}
+	if strings.Contains(page, `fmtExpiry(g.expiresAt, now).text !== "已过期"`) {
+		t.Error("面板不应把余额为 0 的未到期卡也列出")
+	}
+}

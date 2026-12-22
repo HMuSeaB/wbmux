@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/usage"
@@ -33,8 +34,12 @@ type accountQuotaView struct {
 	ModelCount      int                 `json:"modelCount"`
 	FreeModelCount  int                 `json:"freeModelCount"`
 	Packages        []usage.LivePackage `json:"packages,omitempty"`
-	Remain          float64             `json:"remain"`
-	Total           float64             `json:"total"`
+	// Cards 是赠送包/免费包的逐张明细（含每张真实到期时刻），来自官方
+	// get-user-resource-free-packages；界面按到期时间分组展示。
+	Cards    []usage.FreeCard `json:"cards,omitempty"`
+	CardsErr string           `json:"cardsErr,omitempty"`
+	Remain   float64          `json:"remain"`
+	Total    float64          `json:"total"`
 }
 
 // handleAccountsQuota 返回账号池里全部账号（国内 + 国际，含主账号）的实时额度。
@@ -103,6 +108,24 @@ func (s *Server) handleAccountsQuota(w http.ResponseWriter, r *http.Request) {
 					v.Remain += pkg.Remain
 					v.Total += pkg.Total
 				}
+				// 汇总包只有估算的 30 天窗口；赠送包的真实逐张到期时间要按
+				// 自己的凭据查明细接口（和面板同一数据源）。
+				var codes []string
+				seenCode := map[string]bool{}
+				for _, pkg := range live.Packages {
+					if pkg.Kind == "bonus" && pkg.Code != "" && !seenCode[pkg.Code] {
+						seenCode[pkg.Code] = true
+						codes = append(codes, pkg.Code)
+					}
+				}
+				if len(codes) > 0 {
+					cards, cerr := s.accountFreeCards(j.side, acc, codes, force)
+					if cerr != nil {
+						v.CardsErr = cerr.Error()
+					} else {
+						v.Cards = cards
+					}
+				}
 				v.ModelCount = len(live.Models)
 				for _, m := range live.Models {
 					if m.FreeNow {
@@ -133,4 +156,60 @@ func (s *Server) handleAccountsQuota(w http.ResponseWriter, r *http.Request) {
 		"count":    len(views),
 		"note":     "每个账号使用自己的凭据实时拉取积分包与模型清单（5 分钟缓存）。",
 	})
+}
+
+// accountCardsTTL 是逐张赠送卡到期明细的缓存时长。
+//
+// 与账号实时数据同为 5 分钟：免费卡每天才发，不会秒变；额度页刷新按钮
+// （refresh=1）会绕过缓存强制重拉。
+const accountCardsTTL = 5 * time.Minute
+
+type accountCardsEntry struct {
+	at    time.Time
+	codes string
+	cards []usage.FreeCard
+}
+
+// accountFreeCards 取某账号的逐张赠送卡明细，带 5 分钟缓存；刷新失败但
+// 有旧缓存时沿用旧值，避免额度页因为一次网络抖动把到期时间全抹掉。
+func (s *Server) accountFreeCards(side variant.ID, acc credential.Account, codes []string, force bool) ([]usage.FreeCard, error) {
+	key := string(side) + ":" + acc.ID
+	codeKey := strings.Join(codes, ",")
+
+	s.accountCardsMu.Lock()
+	if e, ok := s.accountCardsCache[key]; ok && e.codes == codeKey && !force &&
+		time.Since(e.at) < accountCardsTTL {
+		cp := append([]usage.FreeCard(nil), e.cards...)
+		s.accountCardsMu.Unlock()
+		return cp, nil
+	}
+	s.accountCardsMu.Unlock()
+
+	fn := s.freeCardsForAccountFn
+	if fn == nil {
+		fn = usage.FreeCardsForAccount
+	}
+	cards, err := fn(side, acc, codes)
+	if err != nil {
+		s.accountCardsMu.Lock()
+		if e, ok := s.accountCardsCache[key]; ok && e.codes == codeKey {
+			cp := append([]usage.FreeCard(nil), e.cards...)
+			s.accountCardsMu.Unlock()
+			return cp, nil
+		}
+		s.accountCardsMu.Unlock()
+		return nil, err
+	}
+
+	s.accountCardsMu.Lock()
+	if s.accountCardsCache == nil {
+		s.accountCardsCache = map[string]accountCardsEntry{}
+	}
+	s.accountCardsCache[key] = accountCardsEntry{
+		at:    time.Now(),
+		codes: codeKey,
+		cards: append([]usage.FreeCard(nil), cards...),
+	}
+	s.accountCardsMu.Unlock()
+	return cards, nil
 }

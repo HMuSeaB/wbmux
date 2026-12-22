@@ -186,12 +186,18 @@ func (s *Server) handleOpenFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := openInExplorer(cleanPath, fi.IsDir()); err != nil {
+	if err := explorerOpener(cleanPath, fi.IsDir()); err != nil {
 		writeErr(w, http.StatusInternalServerError, "打开失败: "+err.Error())
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "path": cleanPath})
 }
+
+// explorerOpener 负责调用系统文件资源管理器打开目录或高亮选中文件。
+// 抽成变量供单测打桩：测试若真起 explorer.exe，临时目录随即被清理，
+// Windows 上 Explorer 会退到默认「文档」文件夹弹出来（2026-12-22 用户误以为
+// 客户端乱弹窗，实为 go test ./internal/webui 的副作用）。
+var explorerOpener = openInExplorer
 
 // openInExplorer 调用系统文件资源管理器打开目录或高亮选中文件。
 func openInExplorer(path string, isDir bool) error {

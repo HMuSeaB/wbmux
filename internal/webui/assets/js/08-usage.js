@@ -2589,6 +2589,88 @@
       });
   }
 
+  // fmtExpiryLabel 把官方到期时刻 "2026-12-31 23:59:59" 显示成
+  // 今天/明天 HH:mm 或 MM/DD HH:mm（跨年带年份）；和面板的到期文案一致。
+  function fmtExpiryLabel(v) {
+    var m = /^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})[ T](\d{1,2}):(\d{2})/.exec(String(v || "").trim());
+    if (!m) return "";
+    var y = +m[1], mo = +m[2], d = +m[3], hh = +m[4], mi = +m[5];
+    if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mi > 59) return "";
+    function p2(n) { return n < 10 ? "0" + n : "" + n; }
+    var dt = new Date(y, mo - 1, d, hh, mi);
+    var now = new Date();
+    var hhmm = p2(hh) + ":" + p2(mi);
+    if (dt.toDateString() === now.toDateString()) return "今天 " + hhmm;
+    var tom = new Date(now.getTime() + 86400000);
+    if (dt.toDateString() === tom.toDateString()) return "明天 " + hhmm;
+    return (y !== now.getFullYear() ? y + "/" : "") + p2(mo) + "/" + p2(d) + " " + hhmm;
+  }
+
+  // groupCardExpiries 把逐张赠送卡按到期时刻分组（同时刻的卡合并计数），按时间升序。
+  function groupCardExpiries(cards) {
+    var groups = [], byKey = {};
+    (cards || []).forEach(function (c) {
+      if (!c || !c.cycleEnd) return;
+      var key = String(c.cycleEnd);
+      var g = byKey[key];
+      if (!g) {
+        g = byKey[key] = { raw: key, endMs: c.endMs || 0, count: 0, remain: 0 };
+        groups.push(g);
+      }
+      g.count++;
+      g.remain += (c.remain || 0);
+      if (!g.endMs && c.endMs) g.endMs = c.endMs;
+    });
+    groups.sort(function (a, b) {
+      if (a.endMs && b.endMs) return a.endMs - b.endMs;
+      return String(a.raw).localeCompare(String(b.raw));
+    });
+    return groups;
+  }
+
+  // quotaPackageExpiryLine 生成一个积分包行的到期说明与悬停原文：
+  //  - 订阅包：官方周期结束时间（重置时刻）；
+  //  - 赠送包：逐张卡真实到期时刻分组（同面板），最多列 3 组，其余折成"还有 N 组"；
+  //  - 取不到明细时不编日期，退回官方有效期规则。
+  function quotaPackageExpiryLine(p, cards, cardsErr) {
+    var groups = [];
+    if (p.kind === "subscription") {
+      var w = fmtExpiryLabel(p.cycleEndTime);
+      if (w) return { text: "重置：" + w, title: p.cycleEndTime || "", tone: "" };
+    } else {
+      var mine = (cards || []).filter(function (c) { return c && c.code === p.code; });
+      groups = groupCardExpiries(mine);
+      // 用尽的卡组不占位（余额为 0 的卡看一眼就知道没了；官方 Active 列表也会
+      // 列出 0/30 这类记录，但这里只展示还有余额、真正会清零的到期时刻）。
+      var active = groups.filter(function (g) { return g.remain > 0; });
+      if (active.length) groups = active;
+      else if (!((p.remain || 0) > 0)) groups = [];
+      if (groups.length) {
+        var parts = [];
+        groups.slice(0, 3).forEach(function (g) {
+          var t = fmtExpiryLabel(g.raw) || g.raw;
+          parts.push(t + (g.count > 1 ? " ×" + g.count : ""));
+        });
+        var text = "到期：" + parts.join(" · ");
+        if (groups.length > 3) text += " · 还有 " + (groups.length - 3) + " 组";
+        var title = groups.map(function (g) {
+          return g.raw + (g.count > 1 ? " ×" + g.count + " 张" : "") + "（剩 " + formatCreditNum(g.remain) + " 积分）";
+        }).join("\n");
+        var tone = "";
+        var nearest = groups[0].endMs;
+        if (nearest > 0) {
+          var left = nearest - Date.now();
+          if (left > 0 && left <= 6 * 3600000) tone = "hot";
+          else if (left > 0 && left <= 24 * 3600000) tone = "warn";
+        }
+        return { text: text, title: title, tone: tone };
+      }
+    }
+    if (cardsErr) return { text: "到期时间暂不可用", title: cardsErr, tone: "" };
+    if (p.expiryRuleZh) return { text: "有效期：" + p.expiryRuleZh, title: p.expiryRuleZh, tone: "" };
+    return null;
+  }
+
   function renderAccountsQuota() {
     var box = document.getElementById("accounts-quota-box");
     if (!box) return;
@@ -2666,6 +2748,16 @@
             ]),
             el("span", { class: "bar-num", text: formatCreditNum(p.remain) + " / " + formatCreditNum(p.total) + " " + (p.unit || "") })
           ]));
+          var expInfo = quotaPackageExpiryLine(p, a.cards, a.cardsErr);
+          if (expInfo) {
+            row.appendChild(el("div", {
+              class: "hint",
+              style: "margin:-1px 0 5px 2px;font-size:10.5px" +
+                (expInfo.tone === "hot" ? ";color:var(--bad)" : (expInfo.tone === "warn" ? ";color:var(--warn)" : "")),
+              title: expInfo.title || "",
+              text: expInfo.text
+            }));
+          }
         });
       } else {
         row.appendChild(el("div", { class: "hint", style: "margin:6px 0 0",
