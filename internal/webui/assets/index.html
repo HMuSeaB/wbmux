@@ -42,6 +42,7 @@
         <div class="nav-item" data-page="sessions"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>会话中心</div>
         <div class="nav-item" data-page="workspace"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>工作区</div>
         <div class="nav-item" data-page="storage"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>存储清理</div>
+        <div class="nav-item" data-page="data"><svg class="ico" aria-hidden="true"><use href="#i-table"/></svg>数据导入</div>
       </div>
 
       <div class="nav-group collapsible" data-group="toolbox" data-default-collapsed="1">
@@ -1151,6 +1152,51 @@
         <span class="desc" id="recycle-interval-note"></span>
       </span>
     </label>
+  </section>
+</div>
+
+<div data-page="data" hidden>
+  <section>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-table"/></svg>数据导入（Excel / CSV → SQLite）</h2>
+    <p class="sub">
+      把散在 Excel / CSV 里的数据<strong>定时、增量、去重</strong>地导进一个 SQLite 文件，
+      Metabase / Superset 等免费 BI 直接连这个文件做看板——画面和数据分开，看板不会因为数据表乱跟着乱。
+      <br>
+      <span class="desc">同步是纯本地确定性逻辑，不调用模型、不消耗积分。重复执行不会重复进库；源表新增列会自动补列并提示。</span>
+    </p>
+
+    <div class="card" style="margin-top:12px">
+      <div class="card-head" style="margin-bottom:0">
+        <span class="card-title">新增导入任务</span>
+        <span class="hint" id="data-note" style="margin:0"></span>
+      </div>
+      <div class="data-form">
+        <input type="text" id="ipt-data-source" class="wide" placeholder="数据源文件：D:\报表\销售.xlsx 或 .csv / .tsv" autocomplete="off" spellcheck="false">
+        <input type="text" id="ipt-data-table" placeholder="目标表名（可选）" autocomplete="off" spellcheck="false">
+        <input type="text" id="ipt-data-sheet" placeholder="工作表名（xlsx 可选）" autocomplete="off" spellcheck="false">
+        <input type="text" id="ipt-data-key" placeholder="去重主键列，逗号分隔（可选）" autocomplete="off" spellcheck="false">
+        <input type="text" id="ipt-data-every" placeholder="自动间隔分钟（0=仅手动）" value="0" autocomplete="off" spellcheck="false">
+        <input type="text" id="ipt-data-db" class="wide" placeholder="SQLite 路径（可选，默认 ~/.wbmux/data/dashboard.db）" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="btn-data-add"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-plus"/></svg>新增任务</button>
+        <button class="ghost" id="btn-data-sync-all"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>全部同步</button>
+        <button class="ghost" id="btn-data-refresh"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>刷新</button>
+      </div>
+    </div>
+
+    <div id="data-jobs" style="margin-top:14px"></div>
+  </section>
+  <section>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-server"/></svg>给 BI 看板用</h2>
+    <p class="sub">
+      在 Metabase / Superset 里把上面的 SQLite 文件添加为数据源，表名就是目标表名。
+      每行带 <code>_wbmux_row_key</code>（去重主键）与 <code>_wbmux_imported_at</code>（导入时间）；
+      元数据表 <code>_wbmux_dataimports</code> 记录每个任务最近一次同步的时间、行数与结构变化。
+      <br>
+      <span class="desc">写库复用本机客户端的 better-sqlite3 运行时，所以需要本机装有 WorkBuddy 客户端。
+      定时同步在 wbmux 界面常驻期间自动执行；纯命令行用法见 <code>wbmux data help</code>。</span>
+    </p>
   </section>
 </div>
 

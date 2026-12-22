@@ -24,6 +24,7 @@ var jsModuleOrder = []string{
 	"assets/js/07-workspace.js",
 	"assets/js/08-usage.js",
 	"assets/js/11-storage.js",
+	"assets/js/12-data.js",
 	"assets/js/09-app.js",
 	"assets/js/10-audit.js",
 }

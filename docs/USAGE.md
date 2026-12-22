@@ -259,6 +259,39 @@ RefreshToken 自动刷新并重试一次。取消某账号全部勾选并保存�
 可只读查看模型清单；限免标签不保证下一次请求免费。批量“免费连通性”探针已停用，旧入口返回 403，不会发送测试会话。
 HTTP 402/429 直接回传。不会因欠费、限额或限流自动切换账号、重发请求。账号删除返回 404 表示指定账号不存在；若返回 500 且 deleted=true，账号已经删除，但设置或桌面模型未完全同步，不要重复删除。
 
+## 数据导入：Excel / CSV → SQLite（给 BI 看板供数）
+
+把散在 Excel/CSV 里的数据定时、增量、去重地导进一个 SQLite 文件，Metabase /
+Superset 等免费 BI 直接连这个文件做看板。画面（BI）和数据（SQLite）分开，
+后续同步是纯本地确定性逻辑，不调用大模型、不消耗积分。
+
+```bash
+# 新增任务：订单表按「订单号」去重，每 60 分钟同步一次
+wbmux data add --source "D:\报表\销售.xlsx" --sheet 明细 --table sales --key 订单号 --every 60
+# 立即同步一次 / 查看任务与最近结果
+wbmux data sync sales
+wbmux data list
+# 前台常驻，按各自 --every 到点同步（只在进程活着时运行）
+wbmux data run
+```
+
+- 输出默认是 `~/.wbmux/data/dashboard.db`，可用 `--db` 指定；任务存
+  `~/.wbmux/dataimport.json`。
+- 去重：每条记录算一个稳定主键（默认整行内容；`--key` 指定列时只取这些列），
+  用 `INSERT OR IGNORE` 写入，重复执行、源表内重复行都不会重复进库。
+- 结构变化：源表新增列会自动 `ALTER TABLE ADD COLUMN` 并在结果里提示；
+  旧列消失时保留原列与原数据（新行在该列上是 NULL），CSV 某行列数多于表头
+  会直接报错指出行号。改了主键列会让旧行的键对不上，按新键重新入库，改 `--key`
+  前想清楚。
+- 支持 `.xlsx`（共享字符串/富文本/日期样式/布尔/稀疏单元格）、`.csv`、`.tsv`；
+  `.xls` 与 Parquet 暂不支持（先另存为 xlsx 或导出 CSV）。
+- 写 SQLite 复用客户端自带的 Electron + better-sqlite3（与历史搬运同一机制），
+  所以本机需要装着 WorkBuddy 客户端；不装客户端的环境无法写入。
+- 图形界面在「会话与数据 → 数据导入」：填写数据源路径即可新增任务，每张任务卡片
+  可「立即同步」、勾选「参与定时同步」或删除；界面（`wbmux gui`）常驻期间后台
+  每 30 秒检查一次到点任务并自动同步，对应接口为 `/api/data/jobs`、
+  `/api/data/jobs/update`、`/api/data/jobs/remove`、`/api/data/sync`。
+
 ## 已知限制
 
 
