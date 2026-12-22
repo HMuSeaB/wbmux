@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"errors"
 	"net/http"
 	"sync"
 	"testing"
@@ -36,6 +37,12 @@ func TestAccountsQuotaListsAllAccounts(t *testing.T) {
 		ID: "acc_intl_alt", UID: "uid-intl-alt", Nickname: "国际备用", Token: "intl-alt-tok",
 		Domain: "www.workbuddy.ai", ExpiresAt: exp,
 	}, false)
+
+	// 这个用例只验额度汇总；逐张赠送卡到期明细走单独用例，这里打桩为空，
+	// 避免拿假 token 真打官方接口。
+	srv.freeCardsForAccountFn = func(variant.ID, credential.Account, []string) ([]usage.FreeCard, error) {
+		return nil, nil
+	}
 
 	var mu sync.Mutex
 	var forces []bool
@@ -122,5 +129,88 @@ func TestAccountsQuotaListsAllAccounts(t *testing.T) {
 	mu.Unlock()
 	if !sawForce {
 		t.Error("refresh=1 时应强制拉取账号实时额度")
+	}
+}
+
+func TestAccountsQuotaIncludesBonusCardExpiry(t *testing.T) {
+	env := newTestEnv(t, Options{})
+	srv := env.srv
+	p := srv.probe()
+	srv.liveAccountsFn = func(*variant.Probe) map[string]*usage.LiveAccount {
+		return map[string]*usage.LiveAccount{}
+	}
+
+	exp := time.Now().Add(48 * time.Hour).UnixMilli()
+	saveTestAccount(t, p, variant.Intl, credential.Account{
+		ID: "acc_bonus", UID: "uid-bonus", Nickname: "赠送包账号", Token: "tok-bonus",
+		Domain: "www.workbuddy.ai", ExpiresAt: exp,
+	}, true)
+
+	srv.accountLiveFn = func(side variant.ID, acc credential.Account, force bool) (*usage.LiveAccount, error) {
+		return &usage.LiveAccount{
+			OK: true,
+			Packages: []usage.LivePackage{
+				{Code: "sub-code", Kind: "subscription", Total: 100, Remain: 0, CycleEndTime: "2026-12-31 23:59:59"},
+				{Code: "bonus-code-a", Kind: "bonus", Total: 50, Remain: 25, Unit: "credits"},
+			},
+		}, nil
+	}
+
+	endMs := time.Date(2026, 12, 31, 23, 59, 59, 0, time.Local).UnixMilli()
+	var calls int
+	var gotCodes []string
+	srv.freeCardsForAccountFn = func(side variant.ID, acc credential.Account, codes []string) ([]usage.FreeCard, error) {
+		calls++
+		gotCodes = append([]string(nil), codes...)
+		if side != variant.Intl || acc.ID != "acc_bonus" {
+			t.Errorf("应按账号凭据拉取，得到 side=%s acc=%s", side, acc.ID)
+		}
+		return []usage.FreeCard{
+			{Code: "bonus-code-a", Total: 25, Remain: 25, CycleEnd: "2026-12-31 23:59:59", EndMs: endMs},
+			{Code: "bonus-code-a", Total: 25, Remain: 0, CycleEnd: "2026-12-31 23:59:59", EndMs: endMs},
+		}, nil
+	}
+
+	res := env.do(t, http.MethodGet, "/api/accounts/quota", "", true)
+	if res.code != http.StatusOK {
+		t.Fatalf("查询失败 %d: %s", res.code, res.body)
+	}
+	var out struct {
+		Accounts []accountQuotaView `json:"accounts"`
+	}
+	res.decode(t, &out)
+	if len(out.Accounts) != 1 {
+		t.Fatalf("应返回 1 个账号，得到 %d", len(out.Accounts))
+	}
+	v := out.Accounts[0]
+	if len(gotCodes) != 1 || gotCodes[0] != "bonus-code-a" {
+		t.Errorf("只应为 bonus 包拉明细，得到 codes=%v", gotCodes)
+	}
+	if v.CardsErr != "" || len(v.Cards) != 2 || v.Cards[0].EndMs != endMs || v.Cards[0].CycleEnd != "2026-12-31 23:59:59" {
+		t.Errorf("赠送包逐张到期明细未正确返回: %+v cardsErr=%q", v.Cards, v.CardsErr)
+	}
+
+	// 5 分钟缓存内不重复打上游。
+	if r2 := env.do(t, http.MethodGet, "/api/accounts/quota", "", true); r2.code != http.StatusOK {
+		t.Fatalf("缓存命中请求失败 %d", r2.code)
+	}
+	if calls != 1 {
+		t.Errorf("缓存期内不应再次拉取明细，实际调用 %d 次", calls)
+	}
+	// refresh=1 绕过缓存；刷新失败时沿用旧缓存（不把到期时间抹掉）。
+	srv.freeCardsForAccountFn = func(variant.ID, credential.Account, []string) ([]usage.FreeCard, error) {
+		calls++
+		return nil, errors.New("upstream down")
+	}
+	res3 := env.do(t, http.MethodGet, "/api/accounts/quota?refresh=1", "", true)
+	if res3.code != http.StatusOK {
+		t.Fatalf("强制刷新失败 %d: %s", res3.code, res3.body)
+	}
+	res3.decode(t, &out)
+	if calls != 2 {
+		t.Errorf("refresh=1 应绕过缓存重拉，实际调用 %d 次", calls)
+	}
+	if len(out.Accounts[0].Cards) != 2 || out.Accounts[0].CardsErr != "" {
+		t.Errorf("刷新失败应沿用旧缓存: %+v err=%q", out.Accounts[0].Cards, out.Accounts[0].CardsErr)
 	}
 }

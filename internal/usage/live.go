@@ -1223,16 +1223,83 @@ func parseRateNumber(s string) float64 {
 // 合成一行；要拿到"哪张卡哪天到期"必须调 get-user-resource-free-packages，
 // 按 code 展开后逐张返回。实测一次 77KB，所以只在需要明细时调。
 type FreeCard struct {
-	Code     string
-	Total    float64
-	Remain   float64
-	Used     float64
-	CycleEnd string // 官方原样，如 "2026-11-22 13:31:41"
-	EndMs    int64  // 解析出的到期毫秒时间戳；解析失败为 0
-	Reason   string // 发放来源（如"Buddy 加油站签到"）
+	Code     string  `json:"code"`
+	Total    float64 `json:"total"`
+	Remain   float64 `json:"remain"`
+	Used     float64 `json:"used"`
+	CycleEnd string  `json:"cycleEnd,omitempty"` // 官方到期时刻原文；官方没给时为解析出的本地时间
+	EndMs    int64   `json:"endMs,omitempty"`    // 解析出的到期毫秒时间戳；解析失败为 0
+	Reason   string  `json:"reason,omitempty"`   // 发放来源（如"Buddy 加油站签到"）
 }
 
-// FetchFreeCards 按 PackageCode 拉逐张卡明细。
+// freeCardRaw 是 get-user-resource-free-packages 返回的单张卡。
+//
+// expiry 字段照官方/社区实测取舍：先看 CycleEndTime；一次性/活动包另给
+// DeductionEndTime（毫秒；缺失回落 ExpiredTime），两者取更早的那个——官方
+// 扣费和详情页都按这个到期时刻展示（参考 cc-switch / workbuddy2api-panel）。
+type freeCardRaw struct {
+	ResourceID          string      `json:"ResourceId"`
+	PackageCode         string      `json:"PackageCode"`
+	CycleCapacitySize   json.Number `json:"CycleCapacitySize"`
+	CycleCapacityRemain json.Number `json:"CycleCapacityRemain"`
+	CycleCapacityUsed   json.Number `json:"CycleCapacityUsed"`
+	CycleEndTime        string      `json:"CycleEndTime"`
+	ExpiredTime         string      `json:"ExpiredTime"`
+	DeductionEndTime    json.Number `json:"DeductionEndTime"`
+	AccountAttributes   []struct {
+		Key   string `json:"Key"`
+		Value string `json:"Value"`
+	} `json:"AccountAttributes"`
+}
+
+// parseBillingTime 解析官方不带时区的本地时间串。
+func parseBillingTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// freeCardExpiry 选出这张卡真正清零的时刻，返回展示原文与毫秒时间戳。
+//
+// 优先级与参考实现一致：CycleEndTime 与 DeductionEndTime（缺失回落
+// ExpiredTime）里更早的那个；两个都没有就不给时间，绝不编。
+func freeCardExpiry(a freeCardRaw) (raw string, endMs int64) {
+	cycleAt, cycleOK := parseBillingTime(a.CycleEndTime)
+	var resAt time.Time
+	var resRaw string
+	resOK := false
+	if n, err := a.DeductionEndTime.Float64(); err == nil && n > 0 {
+		resAt = time.UnixMilli(int64(n))
+		resRaw = resAt.Local().Format("2006-01-02 15:04:05")
+		resOK = true
+	} else if t, ok := parseBillingTime(a.ExpiredTime); ok {
+		resAt = t
+		resRaw = strings.TrimSpace(a.ExpiredTime)
+		resOK = true
+	}
+	switch {
+	case cycleOK && resOK:
+		if resAt.Before(cycleAt) {
+			return resRaw, resAt.UnixMilli()
+		}
+		// 同一时刻优先保留官方 CycleEndTime 原文。
+		return strings.TrimSpace(a.CycleEndTime), cycleAt.UnixMilli()
+	case cycleOK:
+		return strings.TrimSpace(a.CycleEndTime), cycleAt.UnixMilli()
+	case resOK:
+		return resRaw, resAt.UnixMilli()
+	default:
+		return strings.TrimSpace(a.CycleEndTime), 0
+	}
+}
+
+// FetchFreeCards 按 PackageCode 拉逐张卡明细（自动翻页，最多 10 页）。
 //
 // codes 来自资源汇总接口的 Packages[].PackageCode。返回的卡已按到期时间
 // 升序（最先清零的在前），方便面板直接展示。
@@ -1240,49 +1307,54 @@ func FetchFreeCards(endpoint string, cred credential.Credential, codes []string)
 	if len(codes) == 0 {
 		return nil, nil
 	}
-	reqBody, err := json.Marshal(map[string]any{
-		"PackageCodes": codes,
-		"PageNumber":   1,
-		"PageSize":     50,
-	})
-	if err != nil {
-		return nil, err
+	const pageSize = 200
+	const maxPages = 10
+
+	var raws []freeCardRaw
+	for page := 1; page <= maxPages; page++ {
+		reqBody, err := json.Marshal(map[string]any{
+			"PackageCodes": codes,
+			"PageNumber":   page,
+			"PageSize":     pageSize,
+		})
+		if err != nil {
+			return nil, err
+		}
+		raw, err := liveJSON(endpoint, "/billing/meter/get-user-resource-free-packages", "POST", cred.Token, cred.UID, bytes.NewReader(reqBody), nil)
+		if err != nil {
+			return nil, err
+		}
+		// liveJSON 已经把外层 envelope 的 data 解出来了，这里直接对上 Accounts，
+		// 不能再套一层 Data（2026-11-20 踩过：多套一层就永远解析出 0 张卡）。
+		var doc struct {
+			Accounts []freeCardRaw `json:"Accounts"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, err
+		}
+		raws = append(raws, doc.Accounts...)
+		if len(doc.Accounts) < pageSize {
+			break
+		}
 	}
-	raw, err := liveJSON(endpoint, "/billing/meter/get-user-resource-free-packages", "POST", cred.Token, cred.UID, bytes.NewReader(reqBody), nil)
-	if err != nil {
-		return nil, err
-	}
-	// liveJSON 已经把外层 envelope 的 data 解出来了，这里直接对上 Accounts，
-	// 不能再套一层 Data（2026-11-20 踩过：多套一层就永远解析出 0 张卡）。
-	var doc struct {
-		Accounts []struct {
-			PackageCode         string      `json:"PackageCode"`
-			CycleCapacitySize   json.Number `json:"CycleCapacitySize"`
-			CycleCapacityRemain json.Number `json:"CycleCapacityRemain"`
-			CycleCapacityUsed   json.Number `json:"CycleCapacityUsed"`
-			CycleEndTime        string      `json:"CycleEndTime"`
-			AccountAttributes   []struct {
-				Key   string `json:"Key"`
-				Value string `json:"Value"`
-			} `json:"AccountAttributes"`
-		} `json:"Accounts"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	out := make([]FreeCard, 0, len(doc.Accounts))
-	for _, a := range doc.Accounts {
-		c := FreeCard{Code: a.PackageCode, CycleEnd: a.CycleEndTime}
+
+	out := make([]FreeCard, 0, len(raws))
+	seenResource := map[string]bool{}
+	for _, a := range raws {
+		if a.ResourceID != "" {
+			if seenResource[a.ResourceID] {
+				continue
+			}
+			seenResource[a.ResourceID] = true
+		}
+		c := FreeCard{Code: a.PackageCode}
 		c.Total, _ = a.CycleCapacitySize.Float64()
 		c.Remain, _ = a.CycleCapacityRemain.Float64()
 		c.Used, _ = a.CycleCapacityUsed.Float64()
 		if c.Total <= 0 {
 			continue
 		}
-		// 官方时间串没有时区，按本地时区理解——它和客户端显示的就是同一个。
-		if t, err := time.ParseInLocation("2006-01-02 15:04:05", a.CycleEndTime, time.Local); err == nil {
-			c.EndMs = t.UnixMilli()
-		}
+		c.CycleEnd, c.EndMs = freeCardExpiry(a)
 		for _, kv := range a.AccountAttributes {
 			if kv.Key == "grantReason" && kv.Value != "" {
 				c.Reason = kv.Value
@@ -1294,7 +1366,10 @@ func FetchFreeCards(endpoint string, cred credential.Credential, codes []string)
 		if out[i].EndMs == 0 || out[j].EndMs == 0 {
 			return out[i].Total > out[j].Total
 		}
-		return out[i].EndMs < out[j].EndMs
+		if out[i].EndMs != out[j].EndMs {
+			return out[i].EndMs < out[j].EndMs
+		}
+		return out[i].Code < out[j].Code
 	})
 	return out, nil
 }
@@ -1308,4 +1383,16 @@ func FreeCardsFor(probe *variant.Probe, id variant.ID, codes []string) ([]FreeCa
 		return nil, err
 	}
 	return FetchFreeCards(liveEndpoint[id], cred, codes)
+}
+
+// FreeCardsForAccount 用账号池里某个账号自己的凭据拉逐张赠送卡明细。
+//
+// 与 FreeCardsFor（只读当前主账号凭据）分开：多账号额度页要给每个账号
+// 拉各自真实的赠送包到期时间。
+func FreeCardsForAccount(id variant.ID, acc credential.Account, codes []string) ([]FreeCard, error) {
+	endpoint, ok := liveEndpoint[id]
+	if !ok {
+		return nil, fmt.Errorf("不支持的档位: %s", id)
+	}
+	return FetchFreeCards(endpoint, credential.CredentialOfAccount(acc), codes)
 }

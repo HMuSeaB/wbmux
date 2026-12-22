@@ -131,6 +131,10 @@ type Server struct {
 	// dataSyncMu 保证同一时间只跑一批数据导入同步（手动与定时器不打架）。
 	dataSyncMu sync.Mutex
 
+	// 账号赠送包逐张到期明细（所有账号额度页用），按 side:accountID 缓存。
+	accountCardsMu    sync.Mutex
+	accountCardsCache map[string]accountCardsEntry
+
 	// accountLiveMu 保护 accountLiveCache：其他账号的实时模型清单缓存。
 	accountLiveMu       sync.Mutex
 	accountLiveCache    map[string]accountLiveEntry
@@ -173,8 +177,11 @@ type Server struct {
 	// accountLiveFn 覆盖“按账号拉取实时模型清单”（其他账号模型路由用）。
 	accountLiveFn func(variant.ID, credential.Account, bool) (*usage.LiveAccount, error)
 	// freeProbeFn 覆盖“用指定账号凭据测试单个免费模型连通性”。
-	freeProbeFn          func(string, variant.ID, credential.Credential, string) usage.FreeModelProbeResult
-	chatRefreshAccountFn func(context.Context, *http.Client, *variant.Probe, variant.ID, string) (*credential.Account, error)
+	freeProbeFn func(string, variant.ID, credential.Credential, string) usage.FreeModelProbeResult
+	// freeCardsForAccountFn 覆盖“按账号拉逐张赠送卡到期明细”。测试必须打桩，
+	// 否则会拿假 token 去打真实后端。
+	freeCardsForAccountFn func(variant.ID, credential.Account, []string) ([]usage.FreeCard, error)
+	chatRefreshAccountFn  func(context.Context, *http.Client, *variant.Probe, variant.ID, string) (*credential.Account, error)
 	// logPathFn 覆盖"日志文件在哪"。quotalive.go 启动时会从日志尾部恢复
 	// 限流状态（进程重启后内存里那份就没了，而模型可能还被限着）。
 	logPathFn func() string
