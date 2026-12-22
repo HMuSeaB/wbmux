@@ -2,20 +2,24 @@ package usage
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 )
 
 func TestFreeCardExpiry(t *testing.T) {
+	// DeductionEndTime 是毫秒数字，用本地时间算出的值拼进去：CI 的 Linux 跑在
+	// UTC，硬编码东八区毫秒数会被解析成前一天（2026-12-22 踩过）。
 	deductMs := time.Date(2026, 12, 24, 7, 2, 12, 0, time.Local).UnixMilli()
+	deductNum := json.Number(strconv.FormatInt(deductMs, 10))
 
 	// 确认官方返回的数字/字符串字段能按预期解出来（DeductionEndTime 是毫秒数字）。
 	var decoded freeCardRaw
-	raw := `{"ResourceId":"r1","PackageCode":"TCACA_code_007_x","CycleCapacitySize":"30","CycleCapacityRemain":25,"CycleCapacityUsed":5,"CycleEndTime":"2026-12-24 07:02:12","DeductionEndTime":1798066932000,"ExpiredTime":"2026-11-25 18:38:22"}`
+	raw := `{"ResourceId":"r1","PackageCode":"TCACA_code_007_x","CycleCapacitySize":"30","CycleCapacityRemain":25,"CycleCapacityUsed":5,"CycleEndTime":"2026-12-24 07:02:12","DeductionEndTime":` + strconv.FormatInt(deductMs, 10) + `,"ExpiredTime":"2026-11-25 18:38:22"}`
 	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
 		t.Fatalf("解码 freeCardRaw 失败: %v", err)
 	}
-	if decoded.ResourceID != "r1" || decoded.PackageCode != "TCACA_code_007_x" || decoded.DeductionEndTime.String() != "1798066932000" {
+	if decoded.ResourceID != "r1" || decoded.PackageCode != "TCACA_code_007_x" || decoded.DeductionEndTime.String() != deductNum.String() {
 		t.Errorf("freeCardRaw 字段解码异常: %+v", decoded)
 	}
 	if n, _ := decoded.CycleCapacityRemain.Float64(); n != 25 {
@@ -32,7 +36,7 @@ func TestFreeCardExpiry(t *testing.T) {
 			name: "cycle 与 deduction 同一时刻保留 cycle 原文",
 			raw: freeCardRaw{
 				CycleEndTime:     "2026-12-24 07:02:12",
-				DeductionEndTime: json.Number("1798066932000"),
+				DeductionEndTime: deductNum,
 			},
 			wantRaw: "2026-12-24 07:02:12",
 			wantMs:  deductMs,
@@ -42,7 +46,7 @@ func TestFreeCardExpiry(t *testing.T) {
 			name: "deduction 更早时取 deduction（转本地时间串）",
 			raw: freeCardRaw{
 				CycleEndTime:     "2026-12-31 23:59:59",
-				DeductionEndTime: json.Number("1798066932000"),
+				DeductionEndTime: deductNum,
 			},
 			wantRaw: "2026-12-24 07:02:12",
 			wantMs:  deductMs,
