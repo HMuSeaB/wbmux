@@ -2209,3 +2209,26 @@
   }
   .ov-kpi--accent .ov-kpi-label { color: var(--ink-3); }
   .ov-kpi--accent .ov-kpi-value { color: var(--brand); }
+
+  /* ---------- 数据导入页（12-data.js） ---------- */
+  .data-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .data-form input { width: 100%; box-sizing: border-box; }
+  .data-form .wide { grid-column: span 2; }
+  .data-job { margin-bottom: 10px; }
+  .data-job-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .data-job-meta {
+    display: flex; flex-direction: column; gap: 4px;
+    margin-top: 8px; font-size: 12px; color: var(--ink-3); line-height: 1.5;
+    word-break: break-all;
+  }
+  .data-job-err { color: var(--bad); }
+  .data-job-note { color: var(--warn); }
+  @media (max-width: 760px) {
+    .data-form { grid-template-columns: minmax(0, 1fr); }
+    .data-form .wide { grid-column: auto; }
+  }

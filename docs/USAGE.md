@@ -287,6 +287,10 @@ wbmux data run
   `.xls` 与 Parquet 暂不支持（先另存为 xlsx 或导出 CSV）。
 - 写 SQLite 复用客户端自带的 Electron + better-sqlite3（与历史搬运同一机制），
   所以本机需要装着 WorkBuddy 客户端；不装客户端的环境无法写入。
+- 图形界面在「会话与数据 → 数据导入」：填写数据源路径即可新增任务，每张任务卡片
+  可「立即同步」、勾选「参与定时同步」或删除；界面（`wbmux gui`）常驻期间后台
+  每 30 秒检查一次到点任务并自动同步，对应接口为 `/api/data/jobs`、
+  `/api/data/jobs/update`、`/api/data/jobs/remove`、`/api/data/sync`。
 
 ## 已知限制
 

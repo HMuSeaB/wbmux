@@ -286,6 +286,7 @@
     if (page === "recycle") loadRecycle();
     // 存储盘点要遍历几万个文件（1–2 秒），只在切进来时算一次，不进轮询。
     if (page === "storage") loadStorage();
+    if (page === "data") loadDataPage();
     if (page === "providers") {
       loadProviders(true);
       loadAccountModels(false);

@@ -128,6 +128,9 @@ type Server struct {
 	proxyLog []ProxyLogEntry
 	proxyMu  sync.Mutex
 
+	// dataSyncMu 保证同一时间只跑一批数据导入同步（手动与定时器不打架）。
+	dataSyncMu sync.Mutex
+
 	// accountLiveMu 保护 accountLiveCache：其他账号的实时模型清单缓存。
 	accountLiveMu       sync.Mutex
 	accountLiveCache    map[string]accountLiveEntry
@@ -370,6 +373,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/custom-models/intl-selection", s.guard(s.handleIntlModelSelection))
 	mux.HandleFunc("/api/custom-models/cn-selection", s.guard(s.handleCNModelSelection))
 	mux.HandleFunc("/api/providers", s.guard(s.handleProviders))
+	// 数据导入：Excel/CSV → SQLite 定时增量，给 BI 看板供数。
+	mux.HandleFunc("/api/data/jobs", s.guard(s.handleDataJobs))
+	mux.HandleFunc("/api/data/jobs/update", s.guard(s.handleDataJobUpdate))
+	mux.HandleFunc("/api/data/jobs/remove", s.guard(s.handleDataJobRemove))
+	mux.HandleFunc("/api/data/sync", s.guard(s.handleDataSync))
 	mux.HandleFunc("/api/providers/import/cc-switch/preview", s.guard(s.handleCCSwitchPreview))
 	mux.HandleFunc("/api/providers/import/cc-switch/apply", s.guard(s.handleCCSwitchApply))
 	mux.HandleFunc("/api/providers/export/cc-switch/preview", s.guard(s.handleCCSwitchExportPreview))
@@ -490,6 +498,8 @@ func (s *Server) Start() error {
 	// 排除规则守护：客户端每次会话启动都会用内置默认值重写
 	// excluded_backup_roots.json，我们追加的规则会被抹掉，靠低频巡检补回来。
 	go s.startExclusionGuard()
+	// 数据导入定时任务：只在界面常驻期间跑，按各任务的 --every 到点同步。
+	go s.startDataScheduler()
 	s.resumeAutoClean()
 	s.applyAutoUpdatePolicy()
 	return nil
