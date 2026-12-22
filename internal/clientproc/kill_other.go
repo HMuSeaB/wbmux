@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package clientproc
 
@@ -29,15 +29,13 @@ func Inspect(execName string) Status {
 	return Status{Running: false}
 }
 
-// Terminate 在非 Windows 平台不支持。
-//
-// 客户端只有 Windows 版；这里给明确的失败而不是让代码在编译期消失，
-// 因为 CI 会交叉编译 darwin / linux，本包必须能编过。
+// Terminate 在 macOS 等平台暂不支持（Linux 已有真实实现，见 kill_linux.go）。
+// 这里给明确的失败而不是让代码在编译期消失，因为 CI 会交叉编译。
 func Terminate(execName string) (int, error) {
-	return 0, fmt.Errorf("当前平台不支持关闭客户端进程（客户端只有 Windows 版）")
+	return 0, fmt.Errorf("当前平台不支持关闭客户端进程")
 }
 
 // TerminateAny 在非 Windows 平台同样不支持，理由见 Terminate。
 func TerminateAny(execNames ...string) (int, error) {
-	return 0, fmt.Errorf("当前平台不支持关闭客户端进程（客户端只有 Windows 版）")
+	return 0, fmt.Errorf("当前平台不支持关闭客户端进程")
 }

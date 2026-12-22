@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/HMuSeaB/wbmux/internal/clientproc"
@@ -33,18 +32,15 @@ func pidBySideHook(cnPIDs, intlPIDs []int) func() {
 	})
 }
 
-// exeAliases 返回该档位可执行名的两种写法（带/不带 .exe），
-// 因为 Inspect 在不同平台对名字的规范化不一致。
+// exeAliases 返回该档位可执行名的各种写法（Windows 带/不带 .exe、
+// Linux 名），因为 Inspect 在不同平台对名字的规范化不一致。
 func exeAliases(id variant.ID) []string {
 	b, err := variant.Get(id)
 	if err != nil {
 		return nil
 	}
 	n := b.WinExecutableName
-	if strings.HasSuffix(strings.ToLower(n), ".exe") {
-		return []string{n}
-	}
-	return []string{n, n + ".exe"}
+	return []string{n, n + ".exe", b.LinuxExecutableName}
 }
 
 func TestClientsStatusAPI(t *testing.T) {
