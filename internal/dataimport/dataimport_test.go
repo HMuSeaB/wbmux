@@ -25,10 +25,12 @@ func TestNormalizeHeaders(t *testing.T) {
 }
 
 func TestDefaultTableName(t *testing.T) {
+	// 只用文件名本身，不带盘符路径：filepath.Base 按当前平台分隔符工作，
+	// 写 Windows 反斜杠路径的用例在 Linux CI 上会把整段路径当文件名。
 	cases := map[string]string{
-		`D:\data\销售 报表-2026.xlsx`: "销售_报表_2026",
-		"2026sales.csv":           "t_2026sales",
-		"___.csv":                 "table",
+		"销售 报表-2026.xlsx": "销售_报表_2026",
+		"2026sales.csv":   "t_2026sales",
+		"___.csv":         "table",
 	}
 	for in, want := range cases {
 		if got := DefaultTableName(in); got != want {
