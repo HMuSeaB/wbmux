@@ -2640,8 +2640,8 @@
     } else {
       var mine = (cards || []).filter(function (c) { return c && c.code === p.code; });
       groups = groupCardExpiries(mine);
-      // 和面板同口径：用尽的卡组不占位，只列还有余额的到期时刻；
-      // 整个包都用完时不再显示到期分组（避免拿历史日期吓人）。
+      // 用尽的卡组不占位（余额为 0 的卡看一眼就知道没了；官方 Active 列表也会
+      // 列出 0/30 这类记录，但这里只展示还有余额、真正会清零的到期时刻）。
       var active = groups.filter(function (g) { return g.remain > 0; });
       if (active.length) groups = active;
       else if (!((p.remain || 0) > 0)) groups = [];

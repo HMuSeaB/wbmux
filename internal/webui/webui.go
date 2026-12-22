@@ -181,7 +181,10 @@ type Server struct {
 	// freeCardsForAccountFn 覆盖“按账号拉逐张赠送卡到期明细”。测试必须打桩，
 	// 否则会拿假 token 去打真实后端。
 	freeCardsForAccountFn func(variant.ID, credential.Account, []string) ([]usage.FreeCard, error)
-	chatRefreshAccountFn  func(context.Context, *http.Client, *variant.Probe, variant.ID, string) (*credential.Account, error)
+	// freeCardsFn 覆盖“面板额度段按侧读逐张赠送卡”。零值走 usage.FreeCardsFor
+	// + 60 秒缓存；测试打桩，避免拿假探针打真接口。
+	freeCardsFn          func(side string, codes []string) []usage.FreeCard
+	chatRefreshAccountFn func(context.Context, *http.Client, *variant.Probe, variant.ID, string) (*credential.Account, error)
 	// logPathFn 覆盖"日志文件在哪"。quotalive.go 启动时会从日志尾部恢复
 	// 限流状态（进程重启后内存里那份就没了，而模型可能还被限着）。
 	logPathFn func() string
