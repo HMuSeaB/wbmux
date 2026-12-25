@@ -85,8 +85,11 @@ type Report struct {
 	AsarErr  error
 }
 
-// mechanismTokens 是客户端实现配置覆盖所必需的代码标记。
-// 全部命中才认为机制可用。
+// mechanismTokens 是客户端实现配置覆盖相关的代码标记。
+// 其中只有 ACC_PRODUCT_CONFIG_PATH 是功能入口；
+// MUTUALLY_EXCLUSIVE_ENV_GROUPS 只是佐证标记，Linux 5.11.8 实测
+// 已找不到（可能被改名/压缩），缺失它本身不等于机制失效，
+// 判定逻辑见 mechanismCheck。
 var mechanismTokens = []string{
 	// 读取覆盖文件路径的环境变量名。
 	"ACC_PRODUCT_CONFIG_PATH",
@@ -311,6 +314,21 @@ func checkMechanism(probe *variant.Probe, inst variant.Install, rep *Report, ski
 		}
 	}
 
+	crossVariant := rep.HostVariant != "" && rep.Target.ID != "" &&
+		rep.HostVariant != rep.Target.ID
+	return mechanismCheck(hits, filepath.Base(asar), crossVariant)
+}
+
+// mechanismCheck 根据标记命中情况给出结论。
+//
+// 关键事实（Windows 5.6.2 四组对照 + Linux 5.11.8 报告者实测，见
+// Issue #29）：5.6+ 客户端按登录会话与捆绑配置推导产品环境，
+// 环境变量覆盖压不过它——单壳切换（国内宿主连国际后端，或反过来）
+// 会静默回落原后端。直接替换安装目录里的 product.json 能切，
+// 正说明捆绑配置才是权威。所以标记齐备也不能给单壳切换放行，
+// doctor 必须把真实原因说出来，并指向账号转发：国内客户端注入
+// 国际账号模型，或国际客户端注入国内账号模型，两个方向都支持。
+func mechanismCheck(hits map[string]bool, asarBase string, crossVariant bool) Check {
 	var missing []string
 	for _, t := range mechanismTokens {
 		if !hits[t] {
@@ -318,20 +336,46 @@ func checkMechanism(probe *variant.Probe, inst variant.Install, rep *Report, ski
 		}
 	}
 
-	if len(missing) == 0 {
+	if !hits["ACC_PRODUCT_CONFIG_PATH"] {
+		return Check{
+			Name:  "配置覆盖机制",
+			Level: Fail,
+			Detail: fmt.Sprintf("安装包中找不到 %s —— 官方可能已改版，覆盖机制大概率失效",
+				strings.Join(missing, "、")),
+			Hint: "改用账号转发（国内客户端注入国际模型，或国际客户端注入国内模型），或双开两侧",
+		}
+	}
+
+	if crossVariant {
+		detail := "配置覆盖入口还在，但 5.6+ 客户端按登录会话与捆绑配置推导环境，" +
+			"单壳切换会静默回落原后端（Windows 与 Linux 均已实测）"
+		if !hits["MUTUALLY_EXCLUSIVE_ENV_GROUPS"] {
+			detail += "；且安装包里找不到 MUTUALLY_EXCLUSIVE_ENV_GROUPS" +
+				"（Linux 5.11.8 实测，该标记可能已被改名/压缩）"
+		}
 		return Check{
 			Name:   "配置覆盖机制",
-			Level:  OK,
-			Detail: fmt.Sprintf("在 %s 中确认 %d 项标记齐备", filepath.Base(asar), len(mechanismTokens)),
+			Level:  Fail,
+			Detail: detail,
+			Hint: "改用账号转发：国内客户端注入国际账号模型，或国际客户端注入国内账号模型；" +
+				"也可以双开两侧。继续用 run 切换只会连原后端",
+		}
+	}
+
+	if !hits["MUTUALLY_EXCLUSIVE_ENV_GROUPS"] {
+		return Check{
+			Name:  "配置覆盖机制",
+			Level: Warn,
+			Detail: "覆盖入口 ACC_PRODUCT_CONFIG_PATH 还在，但找不到 " +
+				"MUTUALLY_EXCLUSIVE_ENV_GROUPS，该标记可能已被改名/压缩；同档位启动不受影响",
+			Hint: "如需另一侧模型，用账号转发注入，不要靠单壳切换",
 		}
 	}
 
 	return Check{
-		Name:  "配置覆盖机制",
-		Level: Fail,
-		Detail: fmt.Sprintf("安装包中找不到 %s —— 官方可能已改版，覆盖机制大概率失效",
-			strings.Join(missing, "、")),
-		Hint: "升级 wbmux 或改用账号切换方案；继续启动会静默回落，仍连原后端",
+		Name:   "配置覆盖机制",
+		Level:  OK,
+		Detail: fmt.Sprintf("在 %s 中确认 %d 项标记齐备", asarBase, len(mechanismTokens)),
 	}
 }
 
