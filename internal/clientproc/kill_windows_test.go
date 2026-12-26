@@ -254,3 +254,27 @@ func TestTerminateAnyNoArgs(t *testing.T) {
 		t.Errorf("空参数应安静返回 0，实际 n=%d err=%v", n, err)
 	}
 }
+
+// TestExpandClientNames 钉住 5.14+ 的进程名展开：只认两个已知客户端名，
+// 别的名字（测试里的 cmd.exe 等）保持原样，避免误伤。
+func TestExpandClientNames(t *testing.T) {
+	got := expandClientNames("WorkBuddy")
+	want := []string{"WorkBuddy.exe", "WorkBuddy-app.exe"}
+	if len(got) != len(want) {
+		t.Fatalf("expandClientNames(WorkBuddy) = %v，期望 %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 项 = %q，期望 %q", i, got[i], want[i])
+		}
+	}
+	if got := expandClientNames("WorkBuddyAI.exe"); len(got) != 2 || got[1] != "WorkBuddyAI-app.exe" {
+		t.Errorf("WorkBuddyAI.exe 应展开出 -app 名，得到 %v", got)
+	}
+	if got := expandClientNames("cmd.exe"); len(got) != 1 || got[0] != "cmd.exe" {
+		t.Errorf("无关名字不应展开，得到 %v", got)
+	}
+	if got := expandClientNames("WorkBuddy", "WorkBuddy-app"); len(got) != 2 {
+		t.Errorf("重复项应去重，得到 %v", got)
+	}
+}

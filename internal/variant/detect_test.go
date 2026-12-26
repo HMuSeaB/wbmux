@@ -1,6 +1,7 @@
 package variant
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -324,5 +325,98 @@ func TestProbeHasNilSafe(t *testing.T) {
 	var nilProbe *Probe
 	if nilProbe.Has(dir) {
 		t.Error("nil Probe 应返回 false")
+	}
+}
+
+// TestDetectVersionedLayout 钉住 5.13+ 的 Windows 安装布局：
+// 根目录 WorkBuddy.exe 只是启动器，主程序与 resources 在 versions/<版本>/ 下，
+// 探测结果应指向版本目录里最新的主程序。
+func TestDetectVersionedLayout(t *testing.T) {
+	root := t.TempDir()
+	install := filepath.Join(root, "WorkBuddy")
+	write := func(p string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(install, "WorkBuddy.exe")) // 启动器
+
+	writeVersion := func(ver string) string {
+		vd := filepath.Join(install, "versions", ver)
+		write(filepath.Join(vd, "WorkBuddy-app.exe"))
+		write(filepath.Join(vd, "resources", filepath.FromSlash(AsarRel)))
+		write(filepath.Join(vd, "resources", filepath.FromSlash(ProductJSONRel)))
+		return vd
+	}
+	writeVersion("5.13.2")
+	latest := writeVersion("5.14.1")
+	if err := os.MkdirAll(filepath.Join(root, "home", ".workbuddy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &Probe{
+		GOOS:     "windows",
+		Home:     filepath.Join(root, "home"),
+		Getenv:   func(string) string { return "" },
+		Exists:   func(p string) bool { _, err := os.Stat(p); return err == nil },
+		ReadFile: os.ReadFile,
+		ReadDir:  os.ReadDir,
+	}
+	inst := probe.Detect(CN, filepath.Join(install, "WorkBuddy.exe"))
+	if !inst.Found {
+		t.Fatalf("应识别为已安装：%v", inst.Problems)
+	}
+	wantExe := filepath.Join(latest, "WorkBuddy-app.exe")
+	if inst.Executable != wantExe {
+		t.Errorf("Executable = %q，期望 %q", inst.Executable, wantExe)
+	}
+	if inst.InstallDir != latest {
+		t.Errorf("InstallDir = %q，期望 %q", inst.InstallDir, latest)
+	}
+	if inst.ResourcesDir != filepath.Join(latest, "resources") {
+		t.Errorf("ResourcesDir = %q", inst.ResourcesDir)
+	}
+	if len(inst.Problems) != 0 {
+		t.Errorf("不应有 Problems：%v", inst.Problems)
+	}
+}
+
+// TestDetectLauncherWithoutVersionsKeepsProblems 老逻辑：只有根目录启动器、
+// 没有 versions 目录时仍按原样报告缺 resources，不能把"找不到"伪装成已就绪。
+func TestDetectLauncherWithoutVersionsKeepsProblems(t *testing.T) {
+	root := t.TempDir()
+	exe := filepath.Join(root, "WorkBuddy.exe")
+	if err := os.WriteFile(exe, []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	probe := &Probe{
+		GOOS:     "windows",
+		Home:     filepath.Join(root, "home"),
+		Getenv:   func(string) string { return "" },
+		Exists:   func(p string) bool { _, err := os.Stat(p); return err == nil },
+		ReadFile: os.ReadFile,
+		ReadDir:  os.ReadDir,
+	}
+	inst := probe.Detect(CN, exe)
+	if !inst.Found || inst.Executable != exe {
+		t.Fatalf("应仍指向给定路径，得到 %+v", inst)
+	}
+	if len(inst.Problems) == 0 {
+		t.Error("缺 resources 时应有 Problems")
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	if compareVersions("5.14.1", "5.13.2") <= 0 {
+		t.Error("5.14.1 应大于 5.13.2")
+	}
+	if compareVersions("5.14.10", "5.14.2") <= 0 {
+		t.Error("数字段应按数值比较")
+	}
+	if compareVersions("5.14.1", "5.14.1") != 0 {
+		t.Error("相等版本应返回 0")
 	}
 }

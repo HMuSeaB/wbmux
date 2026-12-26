@@ -19,6 +19,10 @@ func devToolsActivePortCandidates() []string {
 		return nil
 	}
 	return []string{
+		// 5.14+ 写在这里：user-data-dir 是 ~/.workbuddy/app，Chromium
+		// 把端口文件写在 app/session/ 下（2026-12-25 实测 44126）。
+		filepath.Join(home, ".workbuddy", "app", "session"),
+		filepath.Join(home, ".workbuddy-ai", "app", "session"),
 		filepath.Join(home, ".workbuddy"),
 		filepath.Join(home, ".workbuddy", "app"),
 		filepath.Join(home, ".workbuddy-ai"),

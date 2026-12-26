@@ -41,26 +41,31 @@ func clientListeningPorts() []int {
 	return ports
 }
 
-// clientPIDs 取所有 WorkBuddy.exe 主进程的 PID。
-// 只用来过滤 netstat 结果，拿不全也不影响正确性（少几个候选而已）。
+// clientPIDs 取所有客户端主进程的 PID。
+//
+// 5.14 起主程序改名 WorkBuddy-app.exe（根目录 WorkBuddy.exe 只剩启动器/托盘
+// 宿主），CDP 端口开在主程序上，所以两个镜像名都要收。只用来过滤 netstat
+// 结果，拿不全也不影响正确性（少几个候选而已）。
 func clientPIDs() map[string]bool {
-	out, err := exec.Command("tasklist", "/FI", "IMAGENAME eq WorkBuddy.exe", "/FO", "CSV", "/NH").Output()
-	if err != nil {
-		return nil
-	}
-	pids := make(map[string]bool, 8)
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "信息") || strings.HasPrefix(line, "INFO") {
+	pids := make(map[string]bool, 16)
+	for _, image := range []string{"WorkBuddy.exe", "WorkBuddy-app.exe", "WorkBuddyAI.exe", "WorkBuddyAI-app.exe"} {
+		out, err := exec.Command("tasklist", "/FI", "IMAGENAME eq "+image, "/FO", "CSV", "/NH").Output()
+		if err != nil {
 			continue
 		}
-		f := strings.SplitN(line, `","`, 3)
-		if len(f) < 2 {
-			continue
-		}
-		pid := strings.Trim(f[1], `"`)
-		if pid != "" {
-			pids[pid] = true
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "信息") || strings.HasPrefix(line, "INFO") {
+				continue
+			}
+			f := strings.SplitN(line, `","`, 3)
+			if len(f) < 2 {
+				continue
+			}
+			pid := strings.Trim(f[1], `"`)
+			if pid != "" {
+				pids[pid] = true
+			}
 		}
 	}
 	return pids

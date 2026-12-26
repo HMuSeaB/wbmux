@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -43,6 +45,10 @@ type Probe struct {
 	Getenv   func(string) string
 	Exists   func(string) bool
 	ReadFile func(string) ([]byte, error)
+	// ReadDir 列出目录项；为 nil 时退回 os.ReadDir。
+	// 5.13+ 的 Windows 安装把真正的主程序放进 versions/<版本>/，
+	// 需要列目录才能找到它。
+	ReadDir func(string) ([]os.DirEntry, error)
 	// Registry 返回注册表里登记的已安装程序。
 	// 为 nil 时跳过注册表探测；测试里注入固定数据即可脱离真实注册表。
 	Registry func() []RegistryEntry
@@ -183,6 +189,10 @@ func one(s string) []string {
 
 // fill 补全一处已确认存在的安装信息，并校验关键文件。
 func (p *Probe) fill(inst *Install, b Backend, exe, source string) {
+	// 5.13+ Windows 安装：根目录是启动器，主程序与 resources 在 versions/<版本>/ 下。
+	if app := p.versionedApp(exe, b); app != "" {
+		exe = app
+	}
 	inst.Found = true
 	inst.Source = source
 	inst.Executable = exe
@@ -375,6 +385,99 @@ func (p *Probe) readLaunchInfo(inst *Install) {
 	}
 	inst.Version = doc.Version
 	inst.Build = doc.Build
+}
+
+// readDirNames 列出目录下的子目录名（已排序，读取失败返回 nil）。
+func (p *Probe) readDirNames(dir string) []string {
+	if p == nil || dir == "" {
+		return nil
+	}
+	list := p.ReadDir
+	if list == nil {
+		list = os.ReadDir
+	}
+	entries, err := list(dir)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// versionedApp 识别 5.13+ 的 Windows 安装布局。
+//
+// 新安装：
+//
+//	<安装根>\WorkBuddy.exe                       ← 启动器（launcher）
+//	<安装根>\versions\5.14.1\WorkBuddy-app.exe   ← 真正的主程序
+//	<安装根>\versions\5.14.1\resources\app.asar
+//
+// 探测拿到的往往是根目录的启动器（数据目录线索、注册表、常见目录都指向它），
+// 而 resources / product.json / asar 全在 versions/<版本>/ 下。这时改指向版本
+// 目录里最新一份的主程序；老布局（主程序旁就有 resources）返回空串，不动。
+func (p *Probe) versionedApp(exe string, b Backend) string {
+	if p == nil || p.GOOS != "windows" {
+		return ""
+	}
+	dir := filepath.Dir(exe)
+	// 老布局，或已经指向版本目录（旁边就有 resources）：不换。
+	if p.Has(filepath.Join(dir, "resources", filepath.FromSlash(AsarRel))) {
+		return ""
+	}
+	versions := p.readDirNames(filepath.Join(dir, "versions"))
+	sort.SliceStable(versions, func(i, j int) bool {
+		return compareVersions(versions[i], versions[j]) > 0
+	})
+	for _, v := range versions {
+		vd := filepath.Join(dir, "versions", v)
+		cand := filepath.Join(vd, b.WinExecutableName+"-app.exe")
+		if p.Has(cand) && p.Has(filepath.Join(vd, "resources", filepath.FromSlash(AsarRel))) {
+			return cand
+		}
+	}
+	return ""
+}
+
+// compareVersions 按数字段比较 "5.14.1" 这类版本目录名；非数字段按字典序。
+func compareVersions(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	n := len(as)
+	if len(bs) > n {
+		n = len(bs)
+	}
+	for i := 0; i < n; i++ {
+		var x, y string
+		if i < len(as) {
+			x = as[i]
+		}
+		if i < len(bs) {
+			y = bs[i]
+		}
+		xi, ex := strconv.Atoi(x)
+		yi, ey := strconv.Atoi(y)
+		if ex == nil && ey == nil {
+			if xi != yi {
+				if xi < yi {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
 
 func dedupe(in []string) []string {

@@ -90,8 +90,12 @@ type Report struct {
 var mechanismTokens = []string{
 	// 读取覆盖文件路径的环境变量名。
 	"ACC_PRODUCT_CONFIG_PATH",
-	// 与前者互斥的内联变量。它的存在说明这套双通道机制仍然成立。
-	"MUTUALLY_EXCLUSIVE_ENV_GROUPS",
+	// 覆盖路径环境变量的配置字段名（productConfigPathEnv ??
+	// processEnv["ACC_PRODUCT_CONFIG_PATH"]）。5.13 起打包器把旧的互斥常量
+	// MUTUALLY_EXCLUSIVE_ENV_GROUPS 内联成了局部数组字面量，标识符不再出现在
+	// bundle 里；而 launch 启动时会剥掉全部内联变量、只传 ACC_PRODUCT_CONFIG_PATH，
+	// 因此用属于路径读取逻辑本身的 productConfigPathEnv 作为第二标记，新旧打包通用。
+	"productConfigPathEnv",
 }
 
 // Failed 表示存在阻断性问题。
