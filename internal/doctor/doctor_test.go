@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/HMuSeaB/wbmux/internal/variant"
@@ -19,7 +20,7 @@ func writeTemp(t *testing.T, name string, data []byte) string {
 }
 
 func TestScanTokensFindsPresentTokens(t *testing.T) {
-	p := writeTemp(t, "blob.bin", []byte("xx ACC_PRODUCT_CONFIG_PATH yy MUTUALLY_EXCLUSIVE_ENV_GROUPS zz"))
+	p := writeTemp(t, "blob.bin", []byte("xx ACC_PRODUCT_CONFIG_PATH yy productConfigPathEnv zz"))
 
 	hits, err := ScanTokens(p, mechanismTokens)
 	if err != nil {
@@ -28,6 +29,26 @@ func TestScanTokensFindsPresentTokens(t *testing.T) {
 	for _, tok := range mechanismTokens {
 		if !hits[tok] {
 			t.Errorf("未命中 %q", tok)
+		}
+	}
+}
+
+// 5.13+ 打包把 MUTUALLY_EXCLUSIVE_ENV_GROUPS 内联成字面量数组后，
+// 只要路径读取逻辑还在（ACC_PRODUCT_CONFIG_PATH + productConfigPathEnv）就不应误报。
+func TestMechanismTokensSurviveInlinedMutexConstant(t *testing.T) {
+	snippet := `let F="ACC_PRODUCT_CONFIG_PATH",$=["ACC_PRODUCT_CONFIG_V3"];` +
+		`c=i.productConfigPathEnv||F,S=process.env[c];`
+	if strings.Contains(snippet, "MUTUALLY_EXCLUSIVE_ENV_GROUPS") {
+		t.Fatal("测试片段不应含旧互斥常量名")
+	}
+	p := writeTemp(t, "inlined.mjs", []byte(snippet))
+	hits, err := ScanTokens(p, mechanismTokens)
+	if err != nil {
+		t.Fatalf("扫描失败: %v", err)
+	}
+	for _, tok := range mechanismTokens {
+		if !hits[tok] {
+			t.Errorf("内联常量后的 bundle 应仍命中 %q", tok)
 		}
 	}
 }
@@ -42,7 +63,7 @@ func TestScanTokensReportsMissingTokens(t *testing.T) {
 	if !hits["ACC_PRODUCT_CONFIG_PATH"] {
 		t.Error("应命中 ACC_PRODUCT_CONFIG_PATH")
 	}
-	if hits["MUTUALLY_EXCLUSIVE_ENV_GROUPS"] {
+	if hits["productConfigPathEnv"] {
 		t.Error("不该命中不存在的标记")
 	}
 }

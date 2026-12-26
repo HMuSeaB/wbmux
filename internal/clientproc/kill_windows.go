@@ -48,25 +48,57 @@ func SetInspectHookForTest(hook func(execName string) (Status, bool)) func() {
 	return func() { inspectHook = prev }
 }
 
+// expandClientNames 把一个"客户端名"展开成实际会出现的镜像名。
+//
+// 5.14 起 Windows 安装改成 launcher + versions/<版本>/ 布局：根目录
+// `WorkBuddy.exe` 只是启动器（和托盘宿主），真正的主程序叫
+// `WorkBuddy-app.exe`。只按 `WorkBuddy.exe` 查，会把这棵进程树里真正占着
+// 数据目录的主进程漏掉——表现为"点了重启但主程序还在"或"点了关闭却关不掉"。
+//
+// 只对两个已知客户端名做展开：别的名字（测试里的 cmd.exe 等）原样返回。
+func expandClientNames(execNames ...string) []string {
+	out := make([]string, 0, len(execNames)*2)
+	seen := map[string]bool{}
+	add := func(n string) {
+		if n == "" {
+			return
+		}
+		k := strings.ToLower(n)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, n)
+	}
+	for _, raw := range execNames {
+		name := raw
+		if !strings.HasSuffix(strings.ToLower(name), ".exe") {
+			name += ".exe"
+		}
+		add(name)
+		stem := name[:len(name)-4]
+		if strings.EqualFold(stem, "WorkBuddy") || strings.EqualFold(stem, "WorkBuddyAI") {
+			add(stem + "-app.exe")
+		}
+	}
+	return out
+}
+
 // Inspect 查询某个可执行文件名（会自动补齐 .exe）的实时运行状态与 PID 列表。
 func Inspect(execName string) Status {
-	name := execName
-	if !strings.HasSuffix(strings.ToLower(name), ".exe") {
-		name += ".exe"
-	}
+	names := expandClientNames(execName)
+	name := names[0]
 	if inspectHook != nil {
 		if st, ok := inspectHook(name); ok {
 			return st
 		}
 	}
-	rawPids := pidsOf(name)
-	if len(rawPids) == 0 {
-		return Status{Running: false}
-	}
 	var pids []int
-	for _, raw := range rawPids {
-		if p, err := strconv.Atoi(raw); err == nil && p > 0 {
-			pids = append(pids, p)
+	for _, n := range names {
+		for _, raw := range pidsOf(n) {
+			if p, err := strconv.Atoi(raw); err == nil && p > 0 {
+				pids = append(pids, p)
+			}
 		}
 	}
 	return Status{
@@ -128,7 +160,7 @@ func splitCSV(line string) []string {
 // 返回"确实关掉了几个进程"。一个都没关到也算成功——用户可能自己已经关了，
 // 那种情况下调用方应该照常重新启动。
 func Terminate(execName string) (int, error) {
-	return terminateByNames([]string{execName})
+	return terminateByNames(expandClientNames(execName))
 }
 
 // TerminateAny 关掉**正在运行的任意一个**客户端，返回关掉了几个进程。
@@ -146,7 +178,7 @@ func Terminate(execName string) (int, error) {
 // 所以这里改成"按实际在跑的那个关"：把两侧的名字都试一遍，谁在跑关谁。
 // 返回顺序固定（调用方传进来的顺序），保证行为可预期。
 func TerminateAny(execNames ...string) (int, error) {
-	return terminateByNames(execNames)
+	return terminateByNames(expandClientNames(execNames...))
 }
 
 // target 是一个"待关闭的进程"：它的镜像名 + PID。

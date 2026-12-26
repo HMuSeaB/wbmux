@@ -66,7 +66,9 @@ const resolvedProductConfigEnv =
     ?? fallbackProductConfigEnv;
 ```
 
-以及一行显式声明两者互斥的常量：
+以及一行显式声明两者互斥的常量（5.8.3 及更早；5.13 起打包器把它内联为
+`EnvProductProvider` 内的局部数组 `["ACC_PRODUCT_CONFIG_V3","ACC_PRODUCT_CONFIG_V2","ACC_PRODUCT_CONFIG"]`，
+`ACC_PRODUCT_CONFIG_PATH` 仍先被读取 merge，`doctor` 据此改用 `productConfigPathEnv` 作第二标记）：
 
 ```js
 var MUTUALLY_EXCLUSIVE_ENV_GROUPS = [["ACC_PRODUCT_CONFIG_PATH", "ACC_PRODUCT_CONFIG_V3"]];
