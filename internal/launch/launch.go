@@ -33,7 +33,7 @@ const InternetEnvEnv = "CODEBUDDY_COPILOT_INTERNET_ENVIRONMENT"
 //
 //	MUTUALLY_EXCLUSIVE_ENV_GROUPS = [["ACC_PRODUCT_CONFIG_PATH", "ACC_PRODUCT_CONFIG_V3"]]
 //
-//（5.13 起该常量被打包器内联成局部数组，标识符不再保留；EnvProductProvider
+// （5.13 起该常量被打包器内联成局部数组，标识符不再保留；EnvProductProvider
 // 仍读取 ACC_PRODUCT_CONFIG_PATH 并解析内联列表。）
 // 但为了不依赖这个细节，我们主动把内联变量从子进程环境里剥掉，
 // 免得残留值在将来某个版本里反过来压过我们的设置。
