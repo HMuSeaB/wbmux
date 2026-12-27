@@ -608,11 +608,11 @@
         <div>
           <div style="display:flex;align-items:center;gap:8px">
             <span id="client-update-status-badge" class="growth-task-tag" style="background:rgba(34,197,94,0.15);color:#22c55e;font-size:12px;font-weight:600">
-              🛡️ 自动更新物理锁已启用 (5.8.3 稳定受保护)
+              🛡️ 自动更新物理锁已启用
             </span>
           </div>
           <p id="client-update-desc" class="hint" style="margin:6px 0 0 0;font-size:12px;color:var(--ink-2)">
-            已清空更新缓存并部署只读物理占位锁，底层拦截后台静默下包与“新版本重启更新”弹窗。
+            已清空更新缓存（含 5.13+ 版本化缓存）并隔离已下载的新版本残留，拦截后台静默下包与“新版本就绪”提示。
           </p>
         </div>
         <div style="display:flex;gap:10px;align-items:center">
@@ -626,12 +626,12 @@
       <label class="check" style="margin-bottom:10px">
         <input type="checkbox" id="chk-client-update">
         <span>禁止客户端自动更新
-          <span class="desc" id="client-update-state">（压制启动静默更新，保护本地配置）</span>
+          <span class="desc" id="client-update-state">（压制启动静默更新与周期检查，隔离新版本残留）</span>
         </span>
       </label>
 
       <p class="sub" style="margin:0 0 12px 0;font-size:11.5px;color:var(--ink-2)">
-        开启后将向数据目录写入更新抑制配置，并在系统临时目录建立物理占位锁，彻底防住偷跑下载；取消勾选将完整恢复官方原生更新决策。
+        开启后将向数据目录写入更新抑制配置，清除并锁死更新缓存目录（含 5.13+ 版本化缓存），隔离已下载的新版本目录残留；取消勾选将完整恢复官方原生更新决策。
       </p>
 
       <!-- 检测到的客户端配置目标 -->

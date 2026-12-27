@@ -242,3 +242,39 @@ curl -s "http://127.0.0.1:<port>/api/update/inspect?dir=D:/4rchive/_wbpkg&t=<tok
 - **以后重启客户端的注意事项**：直接点根目录 `WorkBuddy.exe`（launcher）不会带调试端口，胶囊会消失。
   需带 CDP 时用 `tools/windows/restart-workbuddy-cdp.ps1`（已适配 `versions\<ver>\WorkBuddy-app.exe`
   并会同时设 `WORKBUDDY_REMOTE_DEBUGGING_PORT` 环境变量与命令行参数），或在带 CDP 会话里操作。
+
+---
+
+## 10. 2026-12-26 19:00：5.13.2 上「禁止自动更新」失效的原因与修复
+
+### 10.1 原因（实测磁盘 + 客户端 update 日志）
+
+5.13.2 的更新器换成了版本化 ZIP 通道（`main/update-service.win32.js`），与 5.8.3 不同：
+
+- 缓存根从 `%TEMP%\workbuddy-update-x64` 改为 `%TEMP%\workbuddy-update-<arch>-<sanitized applicationName>`
+  → 实测 `C:/Users/36230/AppData/Local/Temp/workbuddy-update-x64-workbuddy/versioned-x64/WorkBuddy-Versioned-5.14.1.47406142.zip`（630,914,048 B，12-26 12:08）。
+- 解包目标是 `<安装根>\versions\5.14.1` + `versions\.5.14.1.stub`，并写 `activation.record`（状态 `pending`，target 5.14.1 / prev 5.13.2）。
+- `startupForceAutoUpdate=false` 只控制 `runStartupForceAutoUpdate` 的启动静默决策（日志已确认 `enabled=false source=user-setting`），
+  但 5.13.2 还有两条不受它控制的自动路径（`main-bootstrap.js`）：
+  - 启动 30 秒后 `checkForUpdates()`（Initial update check）；
+  - 每 3600 秒 `checkForUpdates()` + `checkForceUpgrade()`（Periodic update check）；
+  - 另加 constructor 里的 `restoreVersionedUpdate()`（缓存记录匹配 feed 就直接 `ready`）。
+- wbmux 的 `DefaultUpdatePaths()` 只列了旧名 4 个路径 → 新缓存目录从未被锁，zip 留着；`versions\5.14.1` 已发布在盘上，
+  客户端 `checkVersionedUpdate` 看到 `version-already-published` 直接 `State changed: ready`（"新版本已就绪 V5.14.1"）。
+
+### 10.2 修复（wbmux）
+
+- `internal/autoupdate/autoupdate.go`：`DefaultUpdatePaths()` 增加 `%TEMP%\workbuddy-update-{x64,arm64,ia32}-{workbuddy,workbuddyai,workbuddy-ai}` 并 glob `workbuddy-update-*-*`；`LockDownloadPaths` 不再吞目录清理/写占位失败（返回 error）。
+- `internal/autoupdate/versioned.go`（新增）：`NewerVersionedResidues` / `QuarantineNewerVersioned` —— 把比当前版本更高的 `versions\<ver>`、`.stub` 移到 `<安装根>\.wbmux-quarantine\<时间戳>\`，并把指向被隔离版本的 `pending` `activation.record` 改名为 `activation.record.wbmux-quarantined`（原文件备份到隔离目录）。
+- `internal/webui/clientupdatepage.go`：开启策略时调用上述隔离；`versionedLayouts` 只信 `hostExe`（不用 Detect，因其会选 versions 里数字最大的目录）；结果增加 `residue/quarantined`。
+- 文案：index.html / 05-tools.js 去掉写死的 "(5.8.3 稳定受保护)"，说明覆盖 5.13+ 版本化缓存与残留隔离。
+- 测试：`internal/autoupdate/versioned_test.go` 新增；webui 测试设置 `TEMP`/`TMP` 隔离，避免 `LockDownloadPaths()` 误伤真实临时目录。
+
+### 10.3 本机已执行（2026-12-26 19:06）
+
+- 锁 15 个更新缓存路径（含新 `workbuddy-update-x64-workbuddy`，原 630 MB zip 已清掉、替换为只读 0 字节占位）。
+- 隔离到 `D:/Tools/WorkBuddy/.wbmux-quarantine/20261226-190608/`：`5.14.1\`、`.5.14.1.stub\`、`activation.record.orig`；
+  根目录 `activation.record` 已改名为 `activation.record.wbmux-quarantined`。
+- `versions\` 现只剩 `5.13.2`；`workbuddy-update-x64-workbuddy` 占位文件上 Node `mkdirSync(recursive)` 抛 `EEXIST`。
+- 回退：把隔离目录里的两项搬回 `versions\`、`activation.record.wbmux-quarantined` 改名回 `activation.record`。
+- 注意：运行中的 `wbmux.exe`（pid 36548）是改前构建；重新 `go build -o wbmux.exe ./cmd/wbmux` 需先退出它（当前会话模型网关）。

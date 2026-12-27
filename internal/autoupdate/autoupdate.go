@@ -183,6 +183,13 @@ func Enabled(appConfigPath string) (enabled bool, ok bool) {
 
 // DefaultUpdatePaths 返回当前操作系统下客户端可能用于下载或暂存更新包的路径。
 // 同时覆盖国内版（WorkBuddy）与国际版（WorkBuddy AI）的更新器缓存目录。
+//
+// 5.13+ 的更新器（update-service.win32.js）把缓存根改为
+// `<TEMP>/workbuddy-update-<arch>-<applicationName>`（实测 5.13.2 为
+// `%TEMP%\workbuddy-update-x64-workbuddy`，里面是 `versioned-x64\WorkBuddy-Versioned-*.zip`），
+// 不再是旧的 `%TEMP%\workbuddy-update-x64`。两种命名都要锁，否则旧占位文件
+// 拦不住新通道（2026-12-26 实测：占位锁只有旧名，5.14.1 照样下到新目录并解包进
+// `versions\5.14.1`）。
 func DefaultUpdatePaths() []string {
 	var paths []string
 	if runtime.GOOS == "windows" {
@@ -193,6 +200,16 @@ func DefaultUpdatePaths() []string {
 				filepath.Join(temp, "workbuddy-ai-update-x64"),
 				filepath.Join(temp, "workbuddyai-update-x64"),
 			)
+			// 5.13+ 版本化更新器缓存：workbuddy-update-<arch>-<sanitized appName>。
+			// 已知名先列出来，再 glob 补上还没见过的 app 名（国际版等）。
+			for _, arch := range []string{"x64", "arm64", "ia32"} {
+				for _, app := range []string{"workbuddy", "workbuddyai", "workbuddy-ai"} {
+					paths = append(paths, filepath.Join(temp, "workbuddy-update-"+arch+"-"+app))
+				}
+			}
+			if matches, err := filepath.Glob(filepath.Join(temp, "workbuddy-update-*-*")); err == nil {
+				paths = append(paths, matches...)
+			}
 		}
 		localApp := os.Getenv("LOCALAPPDATA")
 		if localApp != "" {
@@ -234,33 +251,59 @@ func DefaultUpdatePaths() []string {
 
 // LockDownloadPaths 针对指定的更新暂存路径部署只读物理占位锁：
 // 若路径已是只读占位文件，则跳过；若为目录，清理其中的下载文件并替换为 0 字节只读文件；
-// 若不存在，直接创建 0 字节只读文件。返回被锁定的路径列表。
+// 若不存在，直接创建 0 字节只读文件。返回被锁定的路径列表与第一个错误。
+//
+// 目录清理失败不能静默：若残留目录没删掉又写不了占位文件，用户以为锁上了，
+// 实际更新器还能往原目录写（旧实现 `_ = os.RemoveAll(p)` 就吞了这种失败）。
 func LockDownloadPaths(paths ...string) ([]string, error) {
 	if len(paths) == 0 {
 		paths = DefaultUpdatePaths()
 	}
 	var locked []string
+	var firstErr error
 	for _, p := range paths {
 		fi, err := os.Lstat(p)
 		if err == nil {
 			if !fi.IsDir() {
 				// 已经是文件，确保只读
-				_ = os.Chmod(p, 0o444)
+				if cerr := os.Chmod(p, 0o444); cerr != nil && firstErr == nil {
+					firstErr = fmt.Errorf("设置只读占位失败 %s: %w", p, cerr)
+				}
 				locked = append(locked, p)
 				continue
 			}
-			// 是目录，先递归清空其中的安装文件
-			_ = os.RemoveAll(p)
+			// 是目录（含 5.13+ 版本化缓存，内含几百 MB zip）：先清空再替换为占位文件
+			if rerr := os.RemoveAll(p); rerr != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("清理更新缓存目录失败 %s: %w", p, rerr)
+				}
+				continue
+			}
+			if _, still := os.Lstat(p); still == nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("清理更新缓存目录后仍存在: %s", p)
+				}
+				continue
+			}
 		}
 		// 确保父目录存在
-		_ = os.MkdirAll(filepath.Dir(p), 0o755)
-		// 写入 0 字节占位文件并设置只读权限
-		if err := os.WriteFile(p, []byte(""), 0o444); err == nil {
-			_ = os.Chmod(p, 0o444)
-			locked = append(locked, p)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("创建更新缓存父目录失败 %s: %w", p, err)
+			}
+			continue
 		}
+		// 写入 0 字节占位文件并设置只读权限
+		if err := os.WriteFile(p, []byte(""), 0o444); err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("写入只读占位失败 %s: %w", p, err)
+			}
+			continue
+		}
+		_ = os.Chmod(p, 0o444)
+		locked = append(locked, p)
 	}
-	return locked, nil
+	return locked, firstErr
 }
 
 // UnlockDownloadPaths 移除指定路径上的只读物理占位锁，恢复客户端的正常更新下载能力。

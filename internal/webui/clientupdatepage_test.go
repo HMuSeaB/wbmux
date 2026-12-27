@@ -17,6 +17,10 @@ import (
 func TestClientUpdatePolicyAutoDetectAndCustomPath(t *testing.T) {
 	restoreRoot := config.SetRoot(t.TempDir())
 	defer restoreRoot()
+	// 物理锁按 os.TempDir() 找更新缓存：测试隔离临时目录，避免清掉本机真实缓存。
+	tmp := t.TempDir()
+	t.Setenv("TEMP", tmp)
+	t.Setenv("TMP", tmp)
 
 	fakeHome := t.TempDir()
 	// 模拟国内版数据目录

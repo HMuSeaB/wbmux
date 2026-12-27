@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/HMuSeaB/wbmux/internal/autoupdate"
 	"github.com/HMuSeaB/wbmux/internal/config"
@@ -42,7 +43,12 @@ type ClientUpdateResult struct {
 	ProtectedCount int                  `json:"protectedCount"`
 	DownloadLocked bool                 `json:"downloadLocked"`
 	LockedPaths    []string             `json:"lockedPaths,omitempty"`
-	Note           string               `json:"note"`
+	// Residue 是 versions/ 下仍然存在、比当前运行版本更高的版本残留。
+	// 5.13+ 的版本化更新器一旦有这些目录就会直接进入 ready 状态（提示"新版本已就绪"）。
+	Residue []string `json:"residue,omitempty"`
+	// Quarantined 是本次开启策略时实际隔离（移动到 <安装根>\.wbmux-quarantine\）的残留路径。
+	Quarantined []string `json:"quarantined,omitempty"`
+	Note        string   `json:"note"`
 }
 
 // handleClientUpdatePolicy 读/写"禁止客户端自动更新"开关与自定义路径。
@@ -119,14 +125,20 @@ func (s *Server) handleClientUpdatePolicy(w http.ResponseWriter, r *http.Request
 		note = "未检测到本地客户端数据目录。若您安装在非默认盘或使用了便携目录，可在下方指定自定义路径。"
 	}
 
-	writeJSON(w, ClientUpdateResult{
+	result := ClientUpdateResult{
 		Enabled:        on,
 		CustomPath:     cfg.CustomClientAppConfigPath,
 		Targets:        targets,
 		DownloadLocked: autoupdate.IsDownloadLocked(),
 		LockedPaths:    autoupdate.DefaultUpdatePaths(),
+		Residue:        s.versionedResidues(),
 		Note:           note,
-	})
+	}
+	if on && len(result.Residue) > 0 {
+		result.Note = fmt.Sprintf("仍有 %d 处已下载的新版本残留未隔离（重启客户端会提示“新版本已就绪”）：%s——重新开启一次开关即可清理。",
+			len(result.Residue), strings.Join(result.Residue, "，"))
+	}
+	writeJSON(w, result)
 }
 
 // resolveClientUpdateTargets 搜集并解析所有需要管理的 app-config.json 物理目标。
@@ -243,15 +255,33 @@ func (s *Server) applyClientUpdatePolicy(on bool, customPath string) ClientUpdat
 		CustomPath: customPath,
 		Targets:    targets,
 	}
+	var firstErr error
 
 	if on {
-		locked, _ := autoupdate.LockDownloadPaths()
+		locked, lockErr := autoupdate.LockDownloadPaths()
+		if lockErr != nil {
+			firstErr = lockErr
+		}
 		res.DownloadLocked = len(locked) > 0
 		res.LockedPaths = locked
 		s.note(ProxyLogEntry{
 			Level: "info",
-			Text:  "已启用客户端防强制更新物理锁（已清除残留安装包并锁死临时目录，彻底杜绝后台静默下载）",
+			Text:  "已启用客户端防强制更新物理锁（含 5.13+ 版本化缓存目录：已清除残留安装包并锁死临时目录，杜绝后台静默下载）",
 		})
+
+		// 5.13+ 版本化布局：versions/ 下已解包的新版本目录会让客户端直接进入 ready
+		// （提示“新版本已就绪 V5.14.1”），必须一并隔离。
+		quarantined, qErr := s.quarantineNewerVersions()
+		res.Quarantined = quarantined
+		if qErr != nil && firstErr == nil {
+			firstErr = qErr
+		}
+		if len(quarantined) > 0 {
+			s.note(ProxyLogEntry{
+				Level: "info",
+				Text:  fmt.Sprintf("已隔离 %d 项已下载的新版本残留（移至安装目录 .wbmux-quarantine，可回退）：%s", len(quarantined), strings.Join(quarantined, "，")),
+			})
+		}
 	} else {
 		unlocked, _ := autoupdate.UnlockDownloadPaths()
 		res.DownloadLocked = false
@@ -271,7 +301,6 @@ func (s *Server) applyClientUpdatePolicy(on bool, customPath string) ClientUpdat
 		return res
 	}
 
-	var firstErr error
 	for i, t := range targets {
 		if on {
 			_ = os.MkdirAll(filepath.Dir(t.Path), 0o755)
@@ -320,9 +349,12 @@ func (s *Server) applyClientUpdatePolicy(on bool, customPath string) ClientUpdat
 	pathSummary := strings.Join(paths, "，")
 
 	if on {
-		if res.ModifiedCount > 0 {
+		switch {
+		case res.ModifiedCount > 0:
 			res.Note = fmt.Sprintf("已成功开启保护并写入 %d 处客户端配置（已压制启动静默更新并锁死下载目录）：%s", res.ModifiedCount, pathSummary)
-		} else {
+		case len(res.Quarantined) > 0:
+			res.Note = fmt.Sprintf("已隔离 %d 项新版本残留并锁死更新缓存与下载目录（重启客户端后不再提示新版本就绪）：%s", len(res.Quarantined), pathSummary)
+		default:
 			res.Note = fmt.Sprintf("配置已生效，已防护 %d 处客户端（启动静默更新与后台下载已全面锁死）：%s", len(targets), pathSummary)
 		}
 	} else {
@@ -334,4 +366,55 @@ func (s *Server) applyClientUpdatePolicy(on bool, customPath string) ClientUpdat
 	}
 
 	return res
+}
+
+// versionedLayouts 找出版本化安装布局（5.13+）的安装根与当前运行版本。
+//
+// 只信用户钉住的宿主程序（设置里的 hostExe：<安装根>\versions\<版本>\WorkBuddy-app.exe）。
+// 不用 Detect 的自动探测结果：它的 versionedApp 会挑 versions/ 里数字最大的目录，
+// 当 5.14.1 已下载滞留而实际在跑 5.13.2 时，它会指到 5.14.1，把要隔离的对象当成当前版本。
+func (s *Server) versionedLayouts() []autoupdate.VersionedLayout {
+	exe := strings.TrimSpace(s.opts.HostExe)
+	if exe == "" {
+		return nil
+	}
+	verDir := filepath.Dir(filepath.Clean(exe))
+	versionsDir := filepath.Dir(verDir)
+	if !strings.EqualFold(filepath.Base(versionsDir), "versions") {
+		return nil
+	}
+	ver := filepath.Base(verDir)
+	if ver == "" || ver == "." || strings.HasPrefix(ver, ".") {
+		return nil
+	}
+	root := filepath.Dir(versionsDir)
+	return []autoupdate.VersionedLayout{{InstallRoot: root, CurrentVersion: ver}}
+}
+
+// versionedResidues 列出所有版本化安装里比当前版本更高、仍在磁盘上的版本残留。
+func (s *Server) versionedResidues() []string {
+	var all []string
+	for _, l := range s.versionedLayouts() {
+		all = append(all, autoupdate.NewerVersionedResidues(l.InstallRoot, l.CurrentVersion)...)
+	}
+	return all
+}
+
+// quarantineNewerVersions 把已下载的更高版本目录/占位记录隔离到安装根下的
+// `.wbmux-quarantine\<时间戳>`（同盘移动，可回退），返回被移动的路径。
+func (s *Server) quarantineNewerVersions() ([]string, error) {
+	var moved []string
+	var firstErr error
+	now := time.Now()
+	for _, l := range s.versionedLayouts() {
+		dest := autoupdate.TimestampedQuarantineDir(l.InstallRoot, now)
+		m, err := autoupdate.QuarantineNewerVersioned(l.InstallRoot, l.CurrentVersion, dest)
+		if len(m) > 0 {
+			moved = append(moved, m...)
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return moved, firstErr
 }

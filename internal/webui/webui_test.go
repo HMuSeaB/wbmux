@@ -32,6 +32,11 @@ func newTestEnv(t *testing.T, opts Options) *testEnv {
 
 	root := t.TempDir()
 	t.Cleanup(config.SetRoot(root))
+	// 禁止客户端更新的物理锁会落在 os.TempDir() 下；测试必须把临时目录
+	// 换到用例自己的目录，否则跑一次 go test 就会清掉本机真的更新缓存。
+	tmp := t.TempDir()
+	t.Setenv("TEMP", tmp)
+	t.Setenv("TMP", tmp)
 
 	env := varianttest.New(t)
 	if opts.Probe == nil {

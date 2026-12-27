@@ -911,7 +911,7 @@
   function renderClientUpdateState(on) {
     var s = document.getElementById("client-update-state");
     if (!s) return;
-    s.textContent = on ? "（已开启；压制启动静默更新，保护本地配置）"
+    s.textContent = on ? "（已开启；压制启动静默更新与周期检查，隔离新版本残留）"
                        : "（未开启；保持官方默认更新策略）";
   }
 
@@ -1014,10 +1014,10 @@
     if (badge && desc && btn) {
       var isLocked = !!(d.enabled || d.downloadLocked);
       if (isLocked) {
-        badge.textContent = "🛡️ 自动更新物理锁已启用 (5.8.3 稳定受保护)";
+        badge.textContent = "🛡️ 自动更新物理锁已启用";
         badge.style.background = "rgba(34,197,94,0.15)";
         badge.style.color = "#22c55e";
-        desc.textContent = "已清空更新缓存并部署只读物理占位锁，底层拦截后台静默下包与“新版本重启更新”弹窗。";
+        desc.textContent = "已清空更新缓存（含 5.13+ 版本化缓存）并隔离已下载的新版本残留，拦截后台静默下包与“新版本就绪”提示。";
         btn.textContent = "🔓 恢复官方自动更新 (允许升级)";
         btn.className = "ghost";
       } else {
