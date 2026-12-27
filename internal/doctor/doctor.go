@@ -87,14 +87,19 @@ type Report struct {
 
 // mechanismTokens 是客户端实现配置覆盖相关的代码标记。
 // 其中只有 ACC_PRODUCT_CONFIG_PATH 是功能入口；
-// MUTUALLY_EXCLUSIVE_ENV_GROUPS 只是佐证标记，Linux 5.11.8 实测
-// 已找不到（可能被改名/压缩），缺失它本身不等于机制失效，
+// productConfigPathEnv 只是佐证标记（旧佐证标记
+// MUTUALLY_EXCLUSIVE_ENV_GROUPS 在 Linux 5.11.8 已找不到、
+// 5.13 起被打包器内联），缺失佐证标记本身不等于机制失效，
 // 判定逻辑见 mechanismCheck。
 var mechanismTokens = []string{
 	// 读取覆盖文件路径的环境变量名。
 	"ACC_PRODUCT_CONFIG_PATH",
-	// 与前者互斥的内联变量。它的存在说明这套双通道机制仍然成立。
-	"MUTUALLY_EXCLUSIVE_ENV_GROUPS",
+	// 覆盖路径环境变量的配置字段名（productConfigPathEnv ??
+	// processEnv["ACC_PRODUCT_CONFIG_PATH"]）。5.13 起打包器把旧的互斥常量
+	// MUTUALLY_EXCLUSIVE_ENV_GROUPS 内联成了局部数组字面量，标识符不再出现在
+	// bundle 里；而 launch 启动时会剥掉全部内联变量、只传 ACC_PRODUCT_CONFIG_PATH，
+	// 因此用属于路径读取逻辑本身的 productConfigPathEnv 作为第二标记，新旧打包通用。
+	"productConfigPathEnv",
 }
 
 // Failed 表示存在阻断性问题。
@@ -349,9 +354,8 @@ func mechanismCheck(hits map[string]bool, asarBase string, crossVariant bool) Ch
 	if crossVariant {
 		detail := "配置覆盖入口还在，但 5.6+ 客户端按登录会话与捆绑配置推导环境，" +
 			"单壳切换会静默回落原后端（Windows 与 Linux 均已实测）"
-		if !hits["MUTUALLY_EXCLUSIVE_ENV_GROUPS"] {
-			detail += "；且安装包里找不到 MUTUALLY_EXCLUSIVE_ENV_GROUPS" +
-				"（Linux 5.11.8 实测，该标记可能已被改名/压缩）"
+		if !hits["productConfigPathEnv"] {
+			detail += "；且安装包里找不到佐证标记 productConfigPathEnv"
 		}
 		return Check{
 			Name:   "配置覆盖机制",
@@ -362,12 +366,12 @@ func mechanismCheck(hits map[string]bool, asarBase string, crossVariant bool) Ch
 		}
 	}
 
-	if !hits["MUTUALLY_EXCLUSIVE_ENV_GROUPS"] {
+	if !hits["productConfigPathEnv"] {
 		return Check{
 			Name:  "配置覆盖机制",
 			Level: Warn,
-			Detail: "覆盖入口 ACC_PRODUCT_CONFIG_PATH 还在，但找不到 " +
-				"MUTUALLY_EXCLUSIVE_ENV_GROUPS，该标记可能已被改名/压缩；同档位启动不受影响",
+			Detail: "覆盖入口 ACC_PRODUCT_CONFIG_PATH 还在，但找不到佐证标记 " +
+				"productConfigPathEnv；同档位启动不受影响",
 			Hint: "如需另一侧模型，用账号转发注入，不要靠单壳切换",
 		}
 	}
