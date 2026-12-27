@@ -52,18 +52,22 @@ type Probe struct {
 	// Registry 返回注册表里登记的已安装程序。
 	// 为 nil 时跳过注册表探测；测试里注入固定数据即可脱离真实注册表。
 	Registry func() []RegistryEntry
+	// EvalSymlinks 解析主程序路径上的软链。为 nil 时不解析；
+	// 测试里注入固定映射即可脱离真实文件系统。
+	EvalSymlinks func(string) (string, error)
 }
 
 // DefaultProbe 返回绑定真实环境的探测器。
 func DefaultProbe() *Probe {
 	home, _ := os.UserHomeDir()
 	return &Probe{
-		GOOS:     runtime.GOOS,
-		Home:     home,
-		Getenv:   os.Getenv,
-		Exists:   exists,
-		ReadFile: os.ReadFile,
-		Registry: registryInstallsCached,
+		GOOS:         runtime.GOOS,
+		Home:         home,
+		Getenv:       os.Getenv,
+		Exists:       exists,
+		ReadFile:     os.ReadFile,
+		Registry:     registryInstallsCached,
+		EvalSymlinks: filepath.EvalSymlinks,
 	}
 }
 
@@ -208,6 +212,15 @@ func one(s string) []string {
 
 // fill 补全一处已确认存在的安装信息，并校验关键文件。
 func (p *Probe) fill(inst *Install, b Backend, exe, source string) {
+	// Linux 上 PATH 里的 workbuddy 常是软链
+	// （/usr/bin/workbuddy -> /etc/alternatives/workbuddy ->
+	// /opt/WorkBuddy/workbuddy）。不解析的话，安装目录会被推导成
+	// /usr/bin，resources 与 product.json 全指错（Issue #29）。
+	if p.EvalSymlinks != nil {
+		if resolved, err := p.EvalSymlinks(exe); err == nil && resolved != "" {
+			exe = resolved
+		}
+	}
 	// 5.13+ Windows 安装：根目录是启动器，主程序与 resources 在 versions/<版本>/ 下。
 	if app := p.versionedApp(exe, b); app != "" {
 		exe = app
@@ -329,8 +342,13 @@ func (p *Probe) commonDirs(b Backend) []string {
 			filepath.Join(p.Home, "Applications", b.MacAppName),
 		}
 	default:
+		// 官方 Linux 包实际装在 /opt/WorkBuddy（目录名大写，
+		// 主程序小写 workbuddy，Issue #29 实测），小写目录名
+		// 作为其他发行方式的兜底一并保留。
 		return []string{
+			filepath.Join("/opt", b.WinExecutableName),
 			filepath.Join("/opt", b.LinuxExecutableName),
+			filepath.Join(p.Home, ".local", "share", b.WinExecutableName),
 			filepath.Join(p.Home, ".local", "share", b.LinuxExecutableName),
 		}
 	}
