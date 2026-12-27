@@ -67,6 +67,7 @@ var autoTaskOrder = []string{
 	"RichMeow_Chat",
 	"Buddy_App",
 	"Buddy_App_QQ",
+	"Buddy_APP_Click",
 	"automation_1",
 	"Library_read",
 	"template_5",
@@ -362,6 +363,14 @@ func (c *Client) dispatchTaskAction(cred credential.Credential, code string) (st
 			return "", err
 		}
 		return "已上报 Buddy 应用发现与进入五连事件", nil
+
+	case "Buddy_APP_Click":
+		// 官方要求 5.12.3+ 客户端点击「发现应用」进入 Buddy 应用；用 5.13.2 指纹与新版载荷上报。
+		events := BuildBuddyAppSequence513("cb_y5Dy46tPQGGWtueMxXbe", "企鹅教师助手")
+		if err := c.ReportDesktopEventAs(cred, "5.13.2", events...); err != nil {
+			return "", err
+		}
+		return "已按 5.13.2 客户端指纹上报发现应用/进入 Buddy 应用事件", nil
 
 	case "automation_1":
 		ev := map[string]any{
@@ -727,6 +736,26 @@ func (c *Client) SweepAll(cred credential.Credential) (*SweepResult, error) {
 
 	for _, t := range allFinalTasks {
 		if t.Claimed {
+			continue
+		}
+		// 只能手动完成的任务如实列进战报，别让用户对着"成功执行 0 项"猜原因
+		if IsManualTask(t.TaskCode) {
+			result.TasksSkipped++
+			msg := "需手动完成"
+			if t.Desc != "" {
+				msg += "：" + t.Desc
+			}
+			result.Details = append(result.Details, TaskRunResult{
+				TaskCode:       t.TaskCode,
+				Code:           t.TaskCode,
+				Title:          t.Title,
+				TaskName:       t.Title,
+				Name:           t.Title,
+				Skipped:        true,
+				ProgressBefore: fmt.Sprintf("%d/%d", t.Current, t.Target),
+				ProgressAfter:  "manual",
+				Message:        msg,
+			})
 			continue
 		}
 		if t.Claimable || (t.Target > 0 && t.Current >= t.Target) || t.AcceptStatus == "completed" {

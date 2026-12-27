@@ -25,6 +25,19 @@ const (
 	MPUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50 NetType/WIFI Language/zh_CN"
 )
 
+// DesktopUAFor 返回指定版本桌面客户端的 User-Agent。
+// 5.5.6 用原常量；5.13.2 起内嵌 CLI 版本为 2.185.0。
+func DesktopUAFor(version string) string {
+	switch version {
+	case "", "5.5.6":
+		return DesktopUA
+	case "5.13.2":
+		return "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
+	default:
+		return fmt.Sprintf("WorkBuddy/%s WorkBuddy/%s CLI/2.185.0", version, version)
+	}
+}
+
 // deriveDeviceID 由账号 UID 稳定派生一个 36 位十六进制设备标识（machineId/sessionId/qimei36）。
 // 幂等：同一账号每次调用生成相同值，避免每次随机变化引起设备频繁漂移风控。
 func deriveDeviceID(uid, salt string) string {

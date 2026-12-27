@@ -570,9 +570,19 @@
           runDomesticTask(code, btnAction);
         });
       } else {
-        btnAction = el("button", { class: "ghost", style: "font-size:11px;padding:4px 8px", text: "微信支持" });
+        var isDonateTask = (code === "donate_author");
+        btnAction = el("button", { class: "ghost", style: "font-size:11px;padding:4px 8px", text: isDonateTask ? "微信支持" : "去手动完成" });
         btnAction.addEventListener("click", function () {
-          alert("此项为开源微信 0.01 元捐赠打赏专属任务，需在微信小程序端真实完成。");
+          if (isDonateTask) {
+            alert("此项为开源微信 0.01 元捐赠打赏专属任务，需在微信小程序端真实完成。");
+            return;
+          }
+          var jumpUrl = t.jump_url || t.jumpUrl || "";
+          if (jumpUrl && /^https?:\/\//i.test(jumpUrl)) {
+            window.open(jumpUrl, "_blank");
+            return;
+          }
+          alert("此项需在官方客户端或小程序手动完成：" + desc);
         });
       }
 
@@ -734,7 +744,7 @@
 
     if (consoleBox) consoleBox.hidden = false;
     if (logBox) clear(logBox);
-    if (statusLabel) statusLabel.textContent = "正在注入桌面 5.5.6/Web/小程序三端指纹，全自动顺序执行 17 项任务…";
+    if (statusLabel) statusLabel.textContent = "正在按桌面/Web/小程序三端指纹全自动执行可自动化任务…";
     if (progressLabel) progressLabel.textContent = "运行中";
 
     var now = new Date();
@@ -756,10 +766,22 @@
       var creditEarned = (res.total_credit_earned !== undefined) ? res.total_credit_earned : ((res.totalCreditEarned !== undefined) ? res.totalCreditEarned : (res.total_credit_granted || 0));
       var energyEarned = (res.total_energy_earned !== undefined) ? res.total_energy_earned : ((res.totalEnergyEarned !== undefined) ? res.totalEnergyEarned : (res.total_energy_granted || 0));
 
-      if (statusLabel) statusLabel.textContent = "一键扫荡完毕！成功执行 " + succCount + " 项，入账 " + creditEarned + " 积分！";
-      if (progressLabel) progressLabel.textContent = "100%";
-
       var list = res.results || res.details || [];
+      var manualCount = 0;
+      list.forEach(function (r) {
+        if (r.skipped && (r.progress_after === "manual" || /需手动完成/.test(r.message || ""))) manualCount++;
+      });
+
+      if (statusLabel) {
+        if (succCount === 0 && manualCount > 0) {
+          statusLabel.textContent = "一键扫荡完毕！本次无可自动完成的任务，另有 " + manualCount + " 项需手动完成（见下方日志）";
+        } else if (manualCount > 0) {
+          statusLabel.textContent = "一键扫荡完毕！成功执行 " + succCount + " 项，入账 " + creditEarned + " 积分；另有 " + manualCount + " 项需手动完成";
+        } else {
+          statusLabel.textContent = "一键扫荡完毕！成功执行 " + succCount + " 项，入账 " + creditEarned + " 积分！";
+        }
+      }
+      if (progressLabel) progressLabel.textContent = "100%";
       if (logBox && list.length > 0) {
         list.forEach(function (r) {
           var isOk = (r.success !== undefined) ? r.success : (r.claimed || r.skipped || (r.credit_granted > 0) || (r.credit > 0));

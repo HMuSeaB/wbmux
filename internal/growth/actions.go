@@ -47,6 +47,53 @@ func (c *Client) ReportDesktopEvent(cred credential.Credential, events ...map[st
 	return nil
 }
 
+// ReportDesktopEventAs 以指定桌面客户端版本的指纹上报事件。
+// 用于明确要求"升级到 5.12.3 或以上版本"的任务：事件的 ideVersion/extVersion
+// 与请求 UA 都换成 version，其余公共字段沿用桌面端指纹。
+func (c *Client) ReportDesktopEventAs(cred credential.Credential, version string, events ...map[string]any) error {
+	if len(events) == 0 {
+		return nil
+	}
+	if version == "" {
+		version = "5.5.6"
+	}
+	versioned := make([]map[string]any, 0, len(events))
+	for _, ev := range events {
+		m := make(map[string]any, len(ev)+2)
+		for k, v := range ev {
+			m[k] = v
+		}
+		m["ideVersion"] = version
+		m["extVersion"] = version
+		versioned = append(versioned, m)
+	}
+	desktopEvents := BuildDesktopEvents(cred.UID, "", versioned...)
+	raw, err := json.Marshal(desktopEvents)
+	if err != nil {
+		return err
+	}
+
+	url := c.endpoint + DesktopReportPath
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	ApplyDesktopHeaders(req, cred.Token, cred.UID, c.endpoint)
+	req.Header.Set("User-Agent", DesktopUAFor(version))
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("desktop report (v%s) returned %d: %s", version, resp.StatusCode, string(b))
+	}
+	return nil
+}
+
 // ReportWebEvent 以 Web 域客户端指纹向 /v2/report 上报事件。
 func (c *Client) ReportWebEvent(cred credential.Credential, event map[string]any) error {
 	pageURL, _ := event["pageURL"].(string)
@@ -337,6 +384,22 @@ func BuildBuddyAppSequence(buddyID, buddyName string) []map[string]any {
 		{"eventCode": "buddyapp_enter_click", "mode": "LOCAL", "buddyId": buddyID, "buddyName": buddyName, "elementId": buddyID, "elementName": buddyName, "position": 2, "isFirstPage": "1"},
 		{"eventCode": "buddyapp_auth_confirm_click", "mode": "LOCAL", "buddyId": buddyID, "buddyName": buddyName, "elementId": buddyID, "elementName": buddyName},
 		{"eventCode": "buddyapp_bindaccount_skip_click", "mode": "LOCAL", "buddyId": buddyID, "buddyName": buddyName, "elementId": buddyID, "elementName": buddyName},
+	}
+}
+
+// BuildBuddyAppSequence513 构造 5.13.2 客户端实际发送的「发现应用」事件组。
+// 与旧版 BuildBuddyAppSequence 的差异（取自 5.13.2 app.asar 的调用点）：
+//   - discover_click 不带任何业务字段；
+//   - show 只有 elementId/elementName/position；
+//   - enter_click 的 isFirstPage 是布尔值（旧版写字符串 "1" 会被服务端格式校验丢弃）；
+//   - 同意/跳过事件带 elementId/elementName/buddyId/buddyName，不再带 mode/position。
+func BuildBuddyAppSequence513(buddyID, buddyName string) []map[string]any {
+	return []map[string]any{
+		{"eventCode": "buddyapp_discover_click"},
+		{"eventCode": "buddyapp_show", "elementId": buddyID, "elementName": buddyName, "position": 2},
+		{"eventCode": "buddyapp_enter_click", "elementId": buddyID, "elementName": buddyName, "position": 2, "isFirstPage": true},
+		{"eventCode": "buddyapp_auth_confirm_click", "elementId": buddyID, "elementName": buddyName, "buddyId": buddyID, "buddyName": buddyName},
+		{"eventCode": "buddyapp_bindaccount_skip_click", "elementId": buddyID, "elementName": buddyName, "buddyId": buddyID, "buddyName": buddyName},
 	}
 }
 

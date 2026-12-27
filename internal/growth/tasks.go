@@ -139,12 +139,24 @@ func (r rawTask) toGrowthTask() GrowthTask {
 	t.RewardCredit = t.Credit
 	t.RewardEnergy = t.Energy
 	t.Progress = fmt.Sprintf("%d/%d", t.Current, t.Target)
-	t.CanAutomate = (t.TaskCode != "donate_author")
+	t.CanAutomate = !IsManualTask(t.TaskCode)
 	t.Category = inferTaskCategory(t.TaskCode, t.Tag)
 	t.RewardText = formatRewardText(t.Credit, t.Energy)
 	t.Period, t.PeriodLabel = inferTaskPeriod(t.TaskCode)
 
 	return t
+}
+
+// manualOnlyTasks 是必须在官方端真实操作、无法靠事件上报自动完成的任务。
+var manualOnlyTasks = map[string]bool{
+	"donate_author": true, // 微信 0.01 元捐赠打赏专属任务
+	// 需登录小程序关注官方公众号与视频号并满 24 小时，无法通过 API 代完成
+	"wb_finder_follow": true,
+}
+
+// IsManualTask 报告任务是否只能由用户手动完成。
+func IsManualTask(code string) bool {
+	return manualOnlyTasks[code]
 }
 
 func inferTaskPeriod(code string) (string, string) {
