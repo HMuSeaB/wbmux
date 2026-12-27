@@ -282,6 +282,13 @@ func (s *Server) applyClientUpdatePolicy(on bool, customPath string) ClientUpdat
 				Text:  fmt.Sprintf("已隔离 %d 项已下载的新版本残留（移至安装目录 .wbmux-quarantine，可回退）：%s", len(quarantined), strings.Join(quarantined, "，")),
 			})
 		}
+		// 隔离后确保版本化安装有一份指向当前版本的 healthy activation.record：
+		// 缺失时 launcher 在通知点击 / 协议唤起时会报"应用无法安全启动"。
+		for _, l := range s.versionedLayouts() {
+			if _, herr := autoupdate.EnsureHealthyActivationRecord(l.InstallRoot, l.CurrentVersion); herr != nil && firstErr == nil {
+				firstErr = herr
+			}
+		}
 	} else {
 		unlocked, _ := autoupdate.UnlockDownloadPaths()
 		res.DownloadLocked = false

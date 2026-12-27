@@ -278,3 +278,20 @@ curl -s "http://127.0.0.1:<port>/api/update/inspect?dir=D:/4rchive/_wbpkg&t=<tok
 - `versions\` 现只剩 `5.13.2`；`workbuddy-update-x64-workbuddy` 占位文件上 Node `mkdirSync(recursive)` 抛 `EEXIST`。
 - 回退：把隔离目录里的两项搬回 `versions\`、`activation.record.wbmux-quarantined` 改名回 `activation.record`。
 - 注意：运行中的 `wbmux.exe`（pid 36548）是改前构建；重新 `go build -o wbmux.exe ./cmd/wbmux` 需先退出它（当前会话模型网关）。
+
+### 10.4 2026-12-27 11:22：隔离 pending 记录后点通知报「应用无法安全启动」
+
+- 现象：任务完成弹窗点通知（`WorkBuddy.exe "workbuddy://task-notification/?sessionId=..."`）弹出
+  「应用无法安全启动，安装可能已损坏」。根因：§10.3 把 `activation.record` 改名为
+  `activation.record.wbmux-quarantined` 后没有补新记录；5.13+ launcher 启动前必须读到
+  `activation.record`（缺失即 `record-read-failed`，直接报安装损坏）。
+- 记录格式（取自 5.13.2 `app.asar` 的 `ActivationRecordCodec`，必须逐字节规范）：
+  `WB-ACTIVATION-1\n<revision>\nhealthy\n<active>\n-\n0\n`（pending 时为
+  `pending\n<active>\n<previous>\n<attempts>`，healthy 的第 5 行固定 `-`、第 6 行固定 `0`）。
+- 修复：`internal/autoupdate/versioned.go` 新增 `HealthyActivationRecord` / `EnsureHealthyActivationRecord`；
+  `QuarantineNewerVersioned` 停用 pending 记录后原位补写指向当前版本（沿用原 revision）的 healthy 记录；
+  `applyClientUpdatePolicy` 开启策略时对每个版本化安装调用 Ensure（覆盖记录已缺失的存量状态）。
+  本机已手工写入 `D:/Tools/WorkBuddy/activation.record`（`WB-ACTIVATION-1 / 4 / healthy / 5.13.2 / - / 0`）。
+- 验证：清掉 `ELECTRON_RUN_AS_NODE`（agent shell 自带，会令客户端以 Node 模式退出 1，属测试环境干扰）后
+  `WorkBuddy.exe "workbuddy://task-notification/?sessionId=..."` → launcher `outcome=forwarded`、
+  `child-exited exitCode=0`、客户端日志 `[TaskStatusNotifier] notification activated session=...`。

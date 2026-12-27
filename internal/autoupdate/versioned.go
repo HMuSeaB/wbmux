@@ -27,6 +27,74 @@ import (
 // 对应 `.stub` 以及指向它的 pending 激活记录一并隔离（移动到同盘的隔离目录，
 // 不删除，可原样搬回）。
 
+// activationRecordMagic 是 5.13+ 版本化安装激活记录（activation.record）的魔数。
+const activationRecordMagic = "WB-ACTIVATION-1"
+
+// HealthyActivationRecord 生成规范的 healthy 激活记录，与客户端
+// ActivationRecordCodec.serialize 的输出逐字节一致：
+//
+//	WB-ACTIVATION-1
+//	<revision>
+//	healthy
+//	<active>
+//	-
+//	0
+//
+// revision 必须为正整数，非法时按 1 处理。
+func HealthyActivationRecord(currentVersion string, revision int) string {
+	if revision < 1 {
+		revision = 1
+	}
+	return fmt.Sprintf("%s\n%d\nhealthy\n%s\n-\n0\n", activationRecordMagic, revision, currentVersion)
+}
+
+// readActivationRecordRevision 读取现有 activation.record 的 revision（第 2 行），
+// 文件缺失或无法解析时返回 0。
+func readActivationRecordRevision(recordPath string) int {
+	raw, err := os.ReadFile(recordPath)
+	if err != nil {
+		return 0
+	}
+	lines := strings.Split(string(raw), "\n")
+	if len(lines) < 2 || lines[0] != activationRecordMagic {
+		return 0
+	}
+	rev, err := strconv.Atoi(strings.TrimSpace(lines[1]))
+	if err != nil || rev < 1 {
+		return 0
+	}
+	return rev
+}
+
+// EnsureHealthyActivationRecord 确保 <installRoot>\activation.record 存在、可解析且是
+// 指向 currentVersion 的 healthy 记录。已是该状态时不动并返回 (false, nil)。
+//
+// 为什么隔离 pending 记录后必须补一份：5.13+ 的 launcher（根目录 WorkBuddy.exe）
+// 在通知点击 / 协议唤起时先读 activation.record，记录缺失会直接弹
+// "应用无法安全启动，安装可能已损坏"（2026-12-27 实测：隔离 pending 记录后，
+// 点任务完成通知即触发）。原记录能读出 revision 时沿用，避免凭空回退。
+func EnsureHealthyActivationRecord(installRoot, currentVersion string) (bool, error) {
+	if strings.TrimSpace(installRoot) == "" || strings.TrimSpace(currentVersion) == "" {
+		return false, nil
+	}
+	recordPath := filepath.Join(installRoot, "activation.record")
+	rev := readActivationRecordRevision(recordPath)
+	if rev > 0 {
+		if raw, err := os.ReadFile(recordPath); err == nil {
+			lines := strings.Split(string(raw), "\n")
+			if len(lines) >= 4 && lines[2] == "healthy" && lines[3] == currentVersion {
+				return false, nil
+			}
+		}
+	} else {
+		rev = 1
+	}
+	if err := os.WriteFile(recordPath, []byte(HealthyActivationRecord(currentVersion, rev)), 0o644); err != nil {
+		return false, fmt.Errorf("写入 healthy 激活记录失败: %w", err)
+	}
+	return true, nil
+}
+
 // VersionedLayout 描述一处版本化安装的定位信息。
 type VersionedLayout struct {
 	// InstallRoot 是安装根目录（versions 的父目录）。
@@ -112,8 +180,18 @@ func QuarantineNewerVersioned(installRoot, currentVersion, destRoot string) ([]s
 	}
 
 	if len(quarantinedVersions) > 0 {
-		if rec := filepath.Join(installRoot, "activation.record"); quarantinePendingRecord(rec, destRoot, quarantinedVersions) {
+		rec := filepath.Join(installRoot, "activation.record")
+		rev := readActivationRecordRevision(rec)
+		if quarantinePendingRecord(rec, destRoot, quarantinedVersions) {
 			moved = append(moved, rec)
+			// 停用 pending 记录后必须补一份指向当前版本的 healthy 记录，
+			// 否则 launcher 读不到记录，点通知/协议唤起会弹"应用无法安全启动"。
+			if rev < 1 {
+				rev = 1
+			}
+			if werr := os.WriteFile(rec, []byte(HealthyActivationRecord(currentVersion, rev)), 0o644); werr != nil && firstErr == nil {
+				firstErr = fmt.Errorf("写入 healthy 激活记录失败: %w", werr)
+			}
 		}
 	}
 	return moved, firstErr
