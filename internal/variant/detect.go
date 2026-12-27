@@ -55,11 +55,11 @@ type Probe struct {
 func DefaultProbe() *Probe {
 	home, _ := os.UserHomeDir()
 	return &Probe{
-		GOOS:     runtime.GOOS,
-		Home:     home,
-		Getenv:   os.Getenv,
-		Exists:   exists,
-		ReadFile: os.ReadFile,
+		GOOS:         runtime.GOOS,
+		Home:         home,
+		Getenv:       os.Getenv,
+		Exists:       exists,
+		ReadFile:     os.ReadFile,
 		Registry:     registryInstallsCached,
 		EvalSymlinks: filepath.EvalSymlinks,
 	}
