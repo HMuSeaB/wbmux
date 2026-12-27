@@ -164,7 +164,7 @@ WorkBuddy 5.13 switched to a versioned installation layout and a new update chan
 
 ### 1. Download & Launch
 
-Grab the pre-built single binary for your operating system from [GitHub Releases](https://github.com/HMuSeaB/wbmux/releases/latest). Release assets also include the tested WorkBuddy installers (5.13.2 recommended, 5.8.3 for rollback):
+Grab the pre-built single binary for your operating system from [GitHub Releases](https://github.com/HMuSeaB/wbmux/releases/latest). The tested WorkBuddy installers (5.13.2 recommended, 5.8.3 for rollback) are attached to the [v1.26.0 Release](https://github.com/HMuSeaB/wbmux/releases/tag/v1.26.0):
 
 ```bash
 # Launch the local management dashboard (equivalent to double-clicking wbmux.exe on Windows)
