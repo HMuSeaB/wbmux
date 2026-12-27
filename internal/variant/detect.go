@@ -88,6 +88,25 @@ func (p *Probe) Has(path string) bool {
 	return exists(path)
 }
 
+// getenv 读环境变量；没有注入 Getenv 时返回空串（零值安全，测试不依赖真实环境）。
+func (p *Probe) getenv(key string) string {
+	if p == nil || p.Getenv == nil {
+		return ""
+	}
+	return p.Getenv(key)
+}
+
+// readFile 读文件；没有注入 ReadFile 时退回 os.ReadFile（与 Has 同样保持零值安全）。
+func (p *Probe) readFile(path string) ([]byte, error) {
+	if p == nil {
+		return nil, os.ErrNotExist
+	}
+	if p.ReadFile != nil {
+		return p.ReadFile(path)
+	}
+	return os.ReadFile(path)
+}
+
 // DataDir 返回该档位的数据目录绝对路径。
 func (p *Probe) DataDir(id ID) string {
 	b, err := Get(id)
@@ -230,7 +249,7 @@ func (p *Probe) fromDataDirHint(id ID) string {
 	if dir == "" {
 		return ""
 	}
-	raw, err := p.ReadFile(filepath.Join(dir, "settings.json"))
+	raw, err := p.readFile(filepath.Join(dir, "settings.json"))
 	if err != nil {
 		return ""
 	}
@@ -279,11 +298,11 @@ func (p *Probe) commonDirs(b Backend) []string {
 	case "windows":
 		var dirs []string
 		for _, base := range []string{
-			p.Getenv("LOCALAPPDATA") + `\Programs`,
-			p.Getenv("LOCALAPPDATA"),
-			p.Getenv("ProgramFiles"),
-			p.Getenv("ProgramFiles(x86)"),
-			p.Getenv("ProgramW6432"),
+			p.getenv("LOCALAPPDATA") + `\Programs`,
+			p.getenv("LOCALAPPDATA"),
+			p.getenv("ProgramFiles"),
+			p.getenv("ProgramFiles(x86)"),
+			p.getenv("ProgramW6432"),
 		} {
 			if base == "" {
 				continue
@@ -353,7 +372,7 @@ func (p *Probe) fromPathLookup(b Backend) string {
 	if p.GOOS == "windows" {
 		names = []string{b.WinExecutableName + ".exe"}
 	}
-	for _, dir := range filepath.SplitList(p.Getenv("PATH")) {
+	for _, dir := range filepath.SplitList(p.getenv("PATH")) {
 		if dir == "" {
 			continue
 		}
@@ -372,7 +391,7 @@ func (p *Probe) readLaunchInfo(inst *Install) {
 	if inst.DataDir == "" {
 		return
 	}
-	raw, err := p.ReadFile(filepath.Join(inst.DataDir, "last-launch.json"))
+	raw, err := p.readFile(filepath.Join(inst.DataDir, "last-launch.json"))
 	if err != nil {
 		return
 	}
@@ -417,10 +436,15 @@ func (p *Probe) readDirNames(dir string) []string {
 //	<安装根>\WorkBuddy.exe                       ← 启动器（launcher）
 //	<安装根>\versions\5.14.1\WorkBuddy-app.exe   ← 真正的主程序
 //	<安装根>\versions\5.14.1\resources\app.asar
+//	<安装根>\activation.record                   ← 记录当前激活版本（healthy/pending）
 //
 // 探测拿到的往往是根目录的启动器（数据目录线索、注册表、常见目录都指向它），
 // 而 resources / product.json / asar 全在 versions/<版本>/ 下。这时改指向版本
-// 目录里最新一份的主程序；老布局（主程序旁就有 resources）返回空串，不动。
+// 目录里当前激活的主程序；老布局（主程序旁就有 resources）返回空串，不动。
+//
+// 选择顺序：先看 activation.record 里 healthy 的 active 版本，再退回"版本号最大"。
+// 不能只看最大版本号——versions 下可能滞留已下载但未启用的更高版本（如 5.14.1），
+// 而实际在跑的是 5.13.2（2026-12-26 实测场景）。
 func (p *Probe) versionedApp(exe string, b Backend) string {
 	if p == nil || p.GOOS != "windows" {
 		return ""
@@ -430,18 +454,58 @@ func (p *Probe) versionedApp(exe string, b Backend) string {
 	if p.Has(filepath.Join(dir, "resources", filepath.FromSlash(AsarRel))) {
 		return ""
 	}
-	versions := p.readDirNames(filepath.Join(dir, "versions"))
+	versionsDir := filepath.Join(dir, "versions")
+	versions := p.readDirNames(versionsDir)
 	sort.SliceStable(versions, func(i, j int) bool {
 		return compareVersions(versions[i], versions[j]) > 0
 	})
+	// 优先激活记录里的 healthy 版本；不在 versions 列表里的值一律忽略（防路径注入/脏数据）。
+	if active := p.activationRecordActiveVersion(dir); active != "" {
+		for _, v := range versions {
+			if v != active {
+				continue
+			}
+			vd := filepath.Join(versionsDir, v)
+			cand := filepath.Join(vd, b.WinExecutableName+"-app.exe")
+			if p.Has(cand) && p.Has(filepath.Join(vd, "resources", filepath.FromSlash(AsarRel))) {
+				return cand
+			}
+			break
+		}
+	}
 	for _, v := range versions {
-		vd := filepath.Join(dir, "versions", v)
+		vd := filepath.Join(versionsDir, v)
 		cand := filepath.Join(vd, b.WinExecutableName+"-app.exe")
 		if p.Has(cand) && p.Has(filepath.Join(vd, "resources", filepath.FromSlash(AsarRel))) {
 			return cand
 		}
 	}
 	return ""
+}
+
+// activationRecordActiveVersion 读取 <安装根>\activation.record 里 healthy 状态的
+// active 版本号（第 4 行）；文件缺失、格式不对或不是 healthy 时返回空串。
+//
+// 格式与客户端 ActivationRecordCodec 一致：
+//
+//	WB-ACTIVATION-1\n<revision>\nhealthy\n<active>\n-\n0\n
+func (p *Probe) activationRecordActiveVersion(installRoot string) string {
+	if p == nil || installRoot == "" {
+		return ""
+	}
+	raw, err := p.readFile(filepath.Join(installRoot, "activation.record"))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(raw), "\n")
+	if len(lines) < 4 || lines[0] != "WB-ACTIVATION-1" || lines[2] != "healthy" {
+		return ""
+	}
+	v := strings.TrimSpace(lines[3])
+	if v == "" || v == "-" || strings.ContainsAny(v, `\/`) {
+		return ""
+	}
+	return v
 }
 
 // compareVersions 按数字段比较 "5.14.1" 这类版本目录名；非数字段按字典序。

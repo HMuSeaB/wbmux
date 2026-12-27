@@ -24,6 +24,21 @@ $ErrorActionPreference = 'Stop'
 function Resolve-VersionedExe([string]$root) {
     $vdir = Join-Path $root 'versions'
     if (-not (Test-Path $vdir)) { return '' }
+    # 优先 activation.record 里 healthy 的 active 版本：versions\ 下可能滞留已下载
+    # 但未启用的更高版本（如 5.14.1），按"版本号最大"会选错。
+    $record = Join-Path $root 'activation.record'
+    if (Test-Path -LiteralPath $record) {
+        try {
+            $lines = Get-Content -LiteralPath $record -ErrorAction Stop
+            if ($lines.Count -ge 4 -and $lines[0] -eq 'WB-ACTIVATION-1' -and $lines[2] -eq 'healthy') {
+                $active = $lines[3].Trim()
+                if ($active -and $active -notmatch '[\\/]' -and $active -notmatch '^\.') {
+                    $cand = Join-Path (Join-Path $vdir $active) 'WorkBuddy-app.exe'
+                    if (Test-Path -LiteralPath $cand) { return $cand }
+                }
+            }
+        } catch {}
+    }
     $latest = Get-ChildItem $vdir -Directory -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match '^\d+(\.\d+)+' } |
         Sort-Object { [version]($_.Name -replace '[^\d.].*$', '') } -Descending |

@@ -334,11 +334,15 @@ func TestProbeHasNilSafe(t *testing.T) {
 func TestDetectVersionedLayout(t *testing.T) {
 	root := t.TempDir()
 	install := filepath.Join(root, "WorkBuddy")
-	write := func(p string) {
+	write := func(p string, body ...string) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+		content := "stub"
+		if len(body) > 0 {
+			content = body[0]
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -381,6 +385,53 @@ func TestDetectVersionedLayout(t *testing.T) {
 	}
 	if len(inst.Problems) != 0 {
 		t.Errorf("不应有 Problems：%v", inst.Problems)
+	}
+}
+
+// TestDetectVersionedLayoutPrefersActivationRecord 滞留更高版本目录时，
+// 以 activation.record 里 healthy 的 active 版本为准，不选"版本号最大"。
+func TestDetectVersionedLayoutPrefersActivationRecord(t *testing.T) {
+	root := t.TempDir()
+	install := filepath.Join(root, "WorkBuddy")
+	write := func(p string, body ...string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := "stub"
+		if len(body) > 0 {
+			content = body[0]
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(install, "WorkBuddy.exe"))
+	writeVersion := func(ver string) string {
+		vd := filepath.Join(install, "versions", ver)
+		write(filepath.Join(vd, "WorkBuddy-app.exe"))
+		write(filepath.Join(vd, "resources", filepath.FromSlash(AsarRel)))
+		write(filepath.Join(vd, "resources", filepath.FromSlash(ProductJSONRel)))
+		return vd
+	}
+	cur := writeVersion("5.13.2")
+	writeVersion("5.14.1")
+	write(filepath.Join(install, "activation.record"), "WB-ACTIVATION-1\n4\nhealthy\n5.13.2\n-\n0\n")
+	write(filepath.Join(root, "home", ".workbuddy", "settings.json"), "{}")
+
+	probe := &Probe{
+		GOOS:     "windows",
+		Home:     filepath.Join(root, "home"),
+		Getenv:   func(string) string { return "" },
+		Exists:   func(p string) bool { _, err := os.Stat(p); return err == nil },
+		ReadFile: os.ReadFile,
+		ReadDir:  os.ReadDir,
+	}
+	inst := probe.Detect(CN, filepath.Join(install, "WorkBuddy.exe"))
+	if !inst.Found {
+		t.Fatalf("应识别为已安装：%v", inst.Problems)
+	}
+	if want := filepath.Join(cur, "WorkBuddy-app.exe"); inst.Executable != want {
+		t.Errorf("Executable = %q，期望 %q（应跟随 activation.record 的 healthy 版本）", inst.Executable, want)
 	}
 }
 

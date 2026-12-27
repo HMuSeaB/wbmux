@@ -377,11 +377,19 @@ func (s *Server) applyClientUpdatePolicy(on bool, customPath string) ClientUpdat
 
 // versionedLayouts 找出版本化安装布局（5.13+）的安装根与当前运行版本。
 //
-// 只信用户钉住的宿主程序（设置里的 hostExe：<安装根>\versions\<版本>\WorkBuddy-app.exe）。
-// 不用 Detect 的自动探测结果：它的 versionedApp 会挑 versions/ 里数字最大的目录，
-// 当 5.14.1 已下载滞留而实际在跑 5.13.2 时，它会指到 5.14.1，把要隔离的对象当成当前版本。
+// 优先用用户钉住的宿主程序（设置里的 hostExe）；hostExe 为空（新用户默认状态）
+// 或指向根目录启动器时，回退到 variant.Resolve 解析出 versions\<版本>\WorkBuddy-app.exe。
+// Detect 会优先读 activation.record 的 healthy 版本，不会选到滞留的更高版本。
 func (s *Server) versionedLayouts() []autoupdate.VersionedLayout {
+	cfg, err := config.Load()
+	hostVariant := ""
+	if err == nil {
+		hostVariant = cfg.HostVariant
+	}
 	exe := strings.TrimSpace(s.opts.HostExe)
+	if _, inst, rerr := variant.Resolve(s.probe(), hostVariant, exe); rerr == nil && inst.Found && inst.Executable != "" {
+		exe = inst.Executable
+	}
 	if exe == "" {
 		return nil
 	}

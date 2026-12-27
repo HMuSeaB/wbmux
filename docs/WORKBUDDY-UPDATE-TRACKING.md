@@ -295,3 +295,13 @@ curl -s "http://127.0.0.1:<port>/api/update/inspect?dir=D:/4rchive/_wbpkg&t=<tok
 - 验证：清掉 `ELECTRON_RUN_AS_NODE`（agent shell 自带，会令客户端以 Node 模式退出 1，属测试环境干扰）后
   `WorkBuddy.exe "workbuddy://task-notification/?sessionId=..."` → launcher `outcome=forwarded`、
   `child-exited exitCode=0`、客户端日志 `[TaskStatusNotifier] notification activated session=...`。
+
+### 10.5 2026-12-27 12:40：v1.26.1 补齐两处 P0
+
+- `internal/variant/detect.go`：`versionedApp()` 先读 `activation.record` 里 healthy 的 active 版本，
+  再回退到"版本号最大"；避免 `versions\` 滞留 5.14.1 时把 5.13.2 实际在用的安装指错。
+  `Probe` 的 `Getenv`/`ReadFile` 改为零值安全（nil 时分别返回空串 / 走 `os.ReadFile`）。
+  `tools/windows/restart-workbuddy-cdp.ps1` 的 `Resolve-VersionedExe` 同步优先读 healthy 记录。
+- `internal/webui/clientupdatepage.go`：`versionedLayouts()` 在 `hostExe` 为空或指向根目录启动器时，
+  回退用 `variant.Resolve` 解析出 `versions\<版本>\WorkBuddy-app.exe`；新用户默认状态也能隔离残留、补 healthy 记录。
+- 测试：`TestDetectVersionedLayoutPrefersActivationRecord`、`TestVersionedLayoutsFallbackWithoutHostExe`。

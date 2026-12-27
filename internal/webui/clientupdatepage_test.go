@@ -135,3 +135,72 @@ func TestClientUpdatePolicyAutoDetectAndCustomPath(t *testing.T) {
 		t.Errorf("关闭保护后，键应被彻底删除: %s", string(rawAfter))
 	}
 }
+
+// TestVersionedLayoutsFallbackWithoutHostExe hostExe 为空（新用户默认）时，
+// 回退到探测结果定位版本化安装，并按 activation.record 的 healthy 版本取当前版本，
+// 不会把滞留的 5.14.1 当成当前版本。
+func TestVersionedLayoutsFallbackWithoutHostExe(t *testing.T) {
+	restoreRoot := config.SetRoot(t.TempDir())
+	defer restoreRoot()
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	cfg.HostVariant = "cn"
+	if err := config.Save(cfg); err != nil {
+		t.Fatalf("config.Save: %v", err)
+	}
+
+	root := t.TempDir()
+	install := filepath.Join(root, "WorkBuddy")
+	write := func(p string, body ...string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := "stub"
+		if len(body) > 0 {
+			content = body[0]
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(install, "WorkBuddy.exe")) // 根目录启动器
+	writeVersion := func(ver string) {
+		vd := filepath.Join(install, "versions", ver)
+		write(filepath.Join(vd, "WorkBuddy-app.exe"))
+		write(filepath.Join(vd, "resources", "app.asar"))
+		write(filepath.Join(vd, "resources", "app.asar.unpacked", "cli", "product.json"))
+	}
+	writeVersion("5.13.2")
+	writeVersion("5.14.1")
+	write(filepath.Join(install, "activation.record"), "WB-ACTIVATION-1\n4\nhealthy\n5.13.2\n-\n0\n")
+
+	home := filepath.Join(root, "home")
+	write(filepath.Join(home, ".workbuddy", "settings.json"),
+		`{"officeFileAssociationsRepairMarker":"v3:win32:5.13.2:`+
+			strings.ReplaceAll(filepath.Join(install, "WorkBuddy.exe"), `\`, `\\`)+`:WorkBuddy:aac"}`)
+
+	probe := &variant.Probe{
+		GOOS:     "windows",
+		Home:     home,
+		Getenv:   func(string) string { return "" },
+		Exists:   func(p string) bool { _, err := os.Stat(p); return err == nil },
+		ReadFile: os.ReadFile,
+		ReadDir:  os.ReadDir,
+	}
+	srv, err := New(Options{Token: "test-token", Probe: probe})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	layouts := srv.versionedLayouts()
+	if len(layouts) != 1 {
+		t.Fatalf("应有 1 处版本化布局，实际 %v", layouts)
+	}
+	if layouts[0].InstallRoot != install {
+		t.Errorf("InstallRoot = %q，期望 %q", layouts[0].InstallRoot, install)
+	}
+	if layouts[0].CurrentVersion != "5.13.2" {
+		t.Errorf("CurrentVersion = %q，期望 5.13.2（应跟随 activation.record）", layouts[0].CurrentVersion)
+	}
+}
