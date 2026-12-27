@@ -18,7 +18,7 @@ Bridge multi-edition developer environments, cross-IDE session archiving, smooth
 
 <p align="center">
   <a href="https://github.com/HMuSeaB/wbmux/releases/latest"><img src="https://img.shields.io/github/v/release/HMuSeaB/wbmux?color=10b981&label=Release&style=flat-square" alt="Release"></a>
-  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go" alt="Go Version"></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go" alt="Go Version"></a>
   <a href="https://github.com/HMuSeaB/wbmux/releases"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-3b82f6?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-amber?style=flat-square" alt="License"></a>
   <a href="#-benchmarks--footprint"><img src="https://img.shields.io/badge/Single%20Binary-Zero%20Config-8b5cf6?style=flat-square" alt="Single Binary"></a>
@@ -28,6 +28,7 @@ Bridge multi-edition developer environments, cross-IDE session archiving, smooth
   <a href="#-overview">Overview</a> •
   <a href="#-system-architecture">Architecture</a> •
   <a href="#-core-features">Core Features</a> •
+  <a href="#-client-version-compatibility">Version Compatibility</a> •
   <a href="#-quick-start">Quick Start</a> •
   <a href="#-ide--external-integrations">Integrations</a> •
   <a href="#-contributing--feedback">Contributing</a>
@@ -116,6 +117,36 @@ graph LR
 * **Zero External Runtimes**: No Node.js, Python, or system DLL requirements—ready to run out of the box;
 * **Statically Embedded Modern WebUI**: Frontend assets are compiled into the binary via Go `embed.FS` for minimal memory and disk footprint.
 
+### 7. 🧹 Storage Cleanup & Spreadsheet Import
+* **Recycle-Bin Cleanup**: Scan local caches, build artifacts, and session leftovers, then move them to the recycle bin instead of deleting outright; supports exclusion rules and a configurable auto-clean interval;
+* **Excel / CSV → SQLite Incremental Import**: Schedule spreadsheet imports into local SQLite tables for direct querying and export from the WebUI.
+
+### 8. 📅 Daily Check-in & Quota Dashboard
+* **CN / International Check-in**: Reuse logged-in credentials for daily check-in and summarize credits and streak days;
+* **Real Expiry Times**: Bonus credit packs and free-tier cards show their real expiry time instead of estimates.
+
+### 9. 🪟 Embedded Client Panel (Optional)
+
+While `wbmux gui` is running, a compact panel can be attached to the WorkBuddy top bar — status, model injection, and endpoint copy without switching to the browser. It works over the local debugging port and **does not modify any client file**; refreshing the window restores it.
+
+First use requires starting the client via `tools/windows/restart-workbuddy-cdp.bat` (with a debug port). The script detects the 5.13+ `versions\<ver>\WorkBuddy-app.exe` layout and sets `WORKBUDDY_REMOTE_DEBUGGING_PORT` automatically; wbmux then keeps the port alive. See [docs/INJECT.md](docs/INJECT.md) for details.
+
+---
+
+## 🧩 Client Version Compatibility
+
+WorkBuddy 5.13 switched to a versioned installation layout and a new update channel. wbmux's installation detection, launch, process management, and auto-update lock have all been adapted:
+
+| Client Version | Layout | Status | Notes |
+|---|---|---|---|
+| 5.8.x | Single directory (`resources\app.asar` at install root) | Supported | Legacy layout, usable as a rollback version |
+| 5.13.x (verified on 5.13.2) | Launcher `WorkBuddy.exe` + `versions\<ver>\WorkBuddy-app.exe` | **Recommended / verified** | Still accepts `--remote-debugging-port` and `WORKBUDDY_REMOTE_DEBUGGING_PORT`; embedded panel works |
+| 5.14+ | Same versioned layout | Embedded panel unavailable | The client strips debug switches and validates `app.asar` header integrity, so CDP cannot be enabled via CLI or asar edits |
+
+- **Versioned layout detection**: wbmux locates `versions\<ver>\WorkBuddy-app.exe` (not the root launcher); `list` / `doctor` / injection / process management all use the real app binary;
+- **Blocking client auto-update**: The 5.13+ updater downloads into `%TEMP%\workbuddy-update-<arch>-<app>`, unpacks into `versions\<new>`, and writes a `pending` `activation.record`. With the option enabled, wbmux locks both legacy and versioned cache directories and moves higher `versions\<ver>`, `.stub`, and the matching `activation.record` into `<install root>\.wbmux-quarantine\<timestamp>\` (same-volume move, reversible, nothing deleted);
+- **Staying on 5.13.2 is recommended**: Since 5.14 the debug port is stripped, so the panel cannot be injected unless you accept modifying the client binary and invalidating its signature.
+
 ---
 
 ## ⚡ Benchmarks & Footprint
@@ -133,7 +164,7 @@ graph LR
 
 ### 1. Download & Launch
 
-Grab the pre-built single binary for your operating system from [GitHub Releases](https://github.com/HMuSeaB/wbmux/releases/latest):
+Grab the pre-built single binary for your operating system from [GitHub Releases](https://github.com/HMuSeaB/wbmux/releases/latest). Release assets also include the tested WorkBuddy installers (5.13.2 recommended, 5.8.3 for rollback):
 
 ```bash
 # Launch the local management dashboard (equivalent to double-clicking wbmux.exe on Windows)

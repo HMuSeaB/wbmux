@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/HMuSeaB/wbmux/releases/latest"><img src="https://img.shields.io/github/v/release/HMuSeaB/wbmux?color=10b981&label=Release&style=flat-square" alt="Release"></a>
-  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go" alt="Go Version"></a>
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go" alt="Go Version"></a>
   <a href="https://github.com/HMuSeaB/wbmux/releases"><img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-3b82f6?style=flat-square" alt="Platform"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-amber?style=flat-square" alt="License"></a>
   <a href="#-基准与指标"><img src="https://img.shields.io/badge/Single%20Binary-Zero%20Config-8b5cf6?style=flat-square" alt="Single Binary"></a>
@@ -28,6 +28,7 @@
   <a href="#-设计背景与概览">设计背景</a> •
   <a href="#-系统架构拓扑">架构拓扑</a> •
   <a href="#-核心工程特性">核心特性</a> •
+  <a href="#-客户端版本兼容">版本兼容</a> •
   <a href="#-快速上手">快速上手</a> •
   <a href="#-三方-ide-与外部工具接入">生态接入</a> •
   <a href="#-参与贡献与反馈">参与贡献</a>
@@ -116,13 +117,44 @@ graph LR
 * **零运行时依赖**：无 Node.js、Python 或外部动态库依赖，双击即可运行；
 * **全内嵌现代化 WebUI**：前端静态资源通过 Go `embed` 编译进单一可执行文件，极低资源占用。
 
-### 7. 🪟 客户端内嵌面板（可选）
+### 7. 🧹 存储清理与表格数据导入
+* **回收站式清理**：盘点本机缓存、构建产物与会话残留，确认后移入回收站而非直接删除，支持排除规则与自动清理间隔；
+* **Excel / CSV → SQLite 增量导入**：按计划把表格定时增量写入本地 SQLite 表，面板内直接查询与导出。
+
+### 8. 📅 每日签到与额度看板
+* **国内 / 国际双端签到**：复用已登录凭据完成每日签到，汇总积分与连签天数；
+* **真实到期时间**：赠送包与限免卡券按真实到期时间展示，不再显示估算值。
+
+### 9. 🪟 客户端内嵌面板（可选）
 
 `wbmux gui` 常驻时，可以把一份紧凑面板直接挂进 WorkBuddy 顶栏——看状态、注入模型、
 复制端点都不必再切浏览器。全程走本地调试端口，**不改客户端任何文件**，刷新窗口即还原。
 
-首次使用需用 `tools/windows/restart-workbuddy-cdp.bat` 启动客户端（带调试端口），
-之后由 wbmux 守护自动维持。完整说明见 [docs/INJECT.md](docs/INJECT.md)。
+首次使用需用 `tools/windows/restart-workbuddy-cdp.bat` 启动客户端（带调试端口；
+脚本会自动识别 5.13+ 的 `versions\<版本>\WorkBuddy-app.exe` 布局并设置
+`WORKBUDDY_REMOTE_DEBUGGING_PORT`），之后由 wbmux 守护自动维持。完整说明见
+[docs/INJECT.md](docs/INJECT.md)。
+
+---
+
+## 🧩 客户端版本兼容
+
+WorkBuddy 5.13 起改用版本化安装布局与新的更新通道，wbmux 的安装探测、启动、进程管理与
+防自动更新均已按新布局适配：
+
+| 客户端版本 | 安装布局 | 状态 | 说明 |
+|---|---|---|---|
+| 5.8.x | 单目录（`resources\app.asar` 在安装根） | 支持 | 传统布局，可作回退版本 |
+| 5.13.x（实测 5.13.2） | launcher `WorkBuddy.exe` + `versions\<版本>\WorkBuddy-app.exe` | **推荐 / 已验证** | 仍接受 `--remote-debugging-port` 与 `WORKBUDDY_REMOTE_DEBUGGING_PORT`，内嵌面板可用 |
+| 5.14+ | 同版本化布局 | 内嵌面板不可用 | 客户端会剥离调试开关，并校验 `app.asar` 头部完整性，无法通过命令行或改 asar 打开 CDP |
+
+- **版本化布局识别**：wbmux 自动定位 `versions\<版本>\WorkBuddy-app.exe`（而非根目录的
+  launcher），`list` / `doctor` / 注入 / 进程管理都以真正的主程序为准；
+- **禁止客户端自动更新**：5.13+ 更新器把下载缓存改到 `%TEMP%\workbuddy-update-<arch>-<app>`，
+  并把新版解包到 `versions\<新版本>`、写入 `pending` 的 `activation.record`。开启该开关后，
+  wbmux 会同时锁死新旧两套缓存目录，并把高于当前版本的 `versions\<版本>`、`.stub` 与
+  对应的 `activation.record` 移入 `<安装根>\.wbmux-quarantine\<时间戳>\`（同盘移动、可原样搬回，不删除）；
+- **建议停留在 5.13.2**：5.14 起调试端口被剥离，除非接受修改客户端二进制并使其签名失效，否则面板无法注入。
 
 ---
 
@@ -130,7 +162,8 @@ graph LR
 
 ### 1. 下载与启动
 
-在 [Releases](https://github.com/HMuSeaB/wbmux/releases) 页面下载对应系统的压缩包，解压后直接运行：
+在 [Releases](https://github.com/HMuSeaB/wbmux/releases) 页面下载对应系统的压缩包，解压后直接运行。
+Release 附件同时提供实测过的 WorkBuddy 安装包（5.13.2 推荐版、5.8.3 回退版），按需取用：
 
 ```bash
 # 启动图形管理界面（Windows 下双击 wbmux.exe 效果相同）
