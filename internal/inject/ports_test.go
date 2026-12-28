@@ -52,3 +52,20 @@ func TestDiscoverPorts(t *testing.T) {
 		}
 	}
 }
+
+// TestActivePortFilePorts 确认从多个候选目录取端口时跳过缺失/坏文件。
+func TestActivePortFilePorts(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	dirC := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dirA, "DevToolsActivePort"), []byte("51001\nabc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirC, "DevToolsActivePort"), []byte("not-a-port\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := activePortFilePorts([]string{dirA, dirB, dirC})
+	if len(got) != 1 || got[0] != 51001 {
+		t.Fatalf("activePortFilePorts = %v, want [51001]", got)
+	}
+}

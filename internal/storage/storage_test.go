@@ -558,3 +558,51 @@ func TestTranscriptHints(t *testing.T) {
 		t.Error("找不到的会话不该出现在结果里")
 	}
 }
+
+// TestOpenFolderPaths 守住界面「打开文件夹」依赖的目录字段：
+// 分类、会话排行、其它占用都要给出可定位的真实路径。
+func TestOpenFolderPaths(t *testing.T) {
+	root := t.TempDir()
+	mkFile(t, filepath.Join(root, "workspace", "sessions", "s1", "modify_backup", "a.txt"), 10, 20*24*time.Hour)
+	mkFile(t, filepath.Join(root, "logs", "sandbox", "20260101", "cmd.jsonl"), 10, 48*time.Hour)
+	mkFile(t, filepath.Join(root, "projects", "p1", "s1.jsonl"), 10, time.Hour)
+	mkFile(t, filepath.Join(root, "logs", "main.log"), 10, 48*time.Hour)
+	mkFile(t, filepath.Join(root, "workbuddy.db"), 10, time.Hour)
+
+	rep, err := Scan(root, Options{Days: 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[Kind]string{
+		KindBackups:       filepath.Join(root, "workspace", "sessions"),
+		KindLogs:          filepath.Join(root, "logs"),
+		KindSandboxLogs:   filepath.Join(root, "logs", "sandbox"),
+		KindTraces:        filepath.Join(root, "traces"),
+		KindClipboard:     filepath.Join(root, "clipboard-images"),
+		KindChangesDetail: filepath.Join(root, "changes-detail"),
+		KindFileHistory:   filepath.Join(root, "file-history"),
+		KindEmptySessions: filepath.Join(root, "workspace", "sessions"),
+	}
+	for _, c := range rep.Categories {
+		if c.Dir != want[c.Key] {
+			t.Errorf("类别 %s 的 Dir = %q，期望 %q", c.Key, c.Dir, want[c.Key])
+		}
+	}
+
+	sessions := Sessions(root, Options{Days: 14})
+	if len(sessions) != 1 || sessions[0].Dir != filepath.Join(root, "workspace", "sessions", "s1") {
+		t.Fatalf("会话目录字段不对：%+v", sessions)
+	}
+
+	others := Others(root)
+	seen := map[string]string{}
+	for _, o := range others {
+		seen[o.Key] = o.Dir
+	}
+	if seen["projects"] != filepath.Join(root, "projects") {
+		t.Errorf("projects 的 Dir = %q", seen["projects"])
+	}
+	if seen["db"] != root {
+		t.Errorf("db 的 Dir = %q，期望数据根 %q", seen["db"], root)
+	}
+}

@@ -194,6 +194,46 @@ func TestFindLatestActiveSession(t *testing.T) {
 	}
 }
 
+func TestLatestActiveSessionCached(t *testing.T) {
+	tmpDir := t.TempDir()
+	projDir := filepath.Join(tmpDir, ".workbuddy", "projects", "proj1")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first := filepath.Join(projDir, "first.jsonl")
+	if err := os.WriteFile(first, []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	probe := &variant.Probe{Home: tmpDir}
+
+	gotPath, _ := latestActiveSessionCached(probe)
+	if !strings.EqualFold(gotPath, first) {
+		t.Fatalf("首次应命中 %s，得到 %s", first, gotPath)
+	}
+
+	// TTL 内新建更晚的文件不应触发重新扫盘：仍返回缓存路径。
+	second := filepath.Join(projDir, "second.jsonl")
+	time.Sleep(20 * time.Millisecond)
+	if err := os.WriteFile(second, []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := latestActiveSessionCached(probe); !strings.EqualFold(got, first) {
+		t.Fatalf("TTL 内应复用缓存 %s，得到 %s", first, got)
+	}
+
+	// 把缓存标成过期后应重新扫描并看到新文件。
+	key := probe.DataDir(variant.CN) + "|" + probe.DataDir(variant.Intl)
+	latestPathMu.Lock()
+	e := latestPathCache[key]
+	e.rescanAt = time.Now().Add(-time.Second)
+	latestPathCache[key] = e
+	latestPathMu.Unlock()
+
+	if got, _ := latestActiveSessionCached(probe); !strings.EqualFold(got, second) {
+		t.Fatalf("过期后应重新扫到 %s，得到 %s", second, got)
+	}
+}
+
 func TestRealWorkBuddySessionRead(t *testing.T) {
 	probe := variant.DefaultProbe()
 	m := GetLatestSessionUsage(probe)

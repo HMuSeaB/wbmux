@@ -56,6 +56,7 @@
     </nav>
     <div class="sidebar-foot">
       <span class="foot-note" id="settings-note"></span>
+      <button class="ghost" id="btn-announce" title="查看适配的客户端版本、更新内容与使用边界说明">📢 更新公告</button>
       <!-- 启动按钮放在这里而不是页面里：切换页时要先选后端、看完预览才知道能启动，
            而"启动"是这一步的收尾动作。放在侧边栏底部与「关闭界面」同一列，
            是为了这两件事一眼可见——它们都作用在"整个界面"这一层，不属于某一页。 -->
@@ -1212,6 +1213,7 @@
     </p>
     <div class="row" style="margin-top:14px">
       <button id="btn-storage-scan">重新盘点</button>
+      <button id="btn-storage-open-root" title="在资源管理器中打开客户端数据目录，核对这些缓存到底是什么">打开数据目录</button>
       <label class="check" style="margin:0">
         <span>范围
           <select id="storage-range" style="margin-left:6px;height:28px;font-size:12px;padding:2px 8px;border-radius:6px;background:var(--g1);border:1px solid var(--border);color:var(--ink)">
@@ -1226,6 +1228,12 @@
         <input type="checkbox" id="chk-storage-artifacts">
         <span>把构建产物副本也算可回收
           <span class="desc">.pdb/.obj 这类能重新构建，留着没有恢复价值</span>
+        </span>
+      </label>
+      <label class="check" style="margin:0">
+        <input type="checkbox" id="chk-storage-permanent">
+        <span style="color:var(--warn)">永久删除（不进回收站）
+          <span class="desc">勾选后「清理 / 清这条 / 清这个项目」直接物理删除，无法恢复；默认仍走回收站</span>
         </span>
       </label>
       <span class="hint" id="storage-note" style="margin:0"></span>

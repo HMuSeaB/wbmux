@@ -18,6 +18,8 @@ import (
 type OtherUsage struct {
 	Key   string `json:"key"`
 	Label string `json:"label"`
+	// Dir 是对应目录，界面「打开文件夹」用。
+	Dir   string `json:"dir,omitempty"`
 	Bytes int64  `json:"bytes"`
 	Files int    `json:"files"`
 	Note  string `json:"note"`
@@ -45,8 +47,8 @@ var otherTargets = []struct {
 func Others(root string) []OtherUsage {
 	out := make([]OtherUsage, 0, len(otherTargets))
 	for _, t := range otherTargets {
-		u := OtherUsage{Key: t.dir, Label: t.label, Note: t.note}
 		dir := filepath.Join(root, t.dir)
+		u := OtherUsage{Key: t.dir, Label: t.label, Note: t.note, Dir: dir}
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
@@ -76,6 +78,7 @@ func Others(root string) []OtherUsage {
 		out = append(out, OtherUsage{
 			Key:   "db",
 			Label: "会话数据库（workbuddy.db）",
+			Dir:   root,
 			Bytes: dbBytes,
 			Files: dbFiles,
 			Note:  "所有对话的索引与正文元数据，只能靠删会话变小",

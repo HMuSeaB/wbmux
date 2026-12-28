@@ -163,7 +163,13 @@ WorkBuddy 5.13 起改用版本化安装布局与新的更新通道，wbmux 的�
 ### 1. 下载与启动
 
 在 [Releases](https://github.com/HMuSeaB/wbmux/releases) 页面下载对应系统的压缩包，解压后直接运行。
-实测过的 WorkBuddy 安装包（5.13.2 推荐版、5.8.3 回退版）附在 [v1.26.0 Release](https://github.com/HMuSeaB/wbmux/releases/tag/v1.26.0) 附件中，按需取用：
+
+WorkBuddy 客户端安装包优先从官方渠道下载（国内直连快）：
+- 官方历史版本页：<https://www.codebuddy.cn/docs/workbuddy/Download-History>
+- 5.13.2 Windows 64 位官方直链（腾讯云 COS，447.6 MB）：<https://acc-1258344699.cos.ap-guangzhou.myqcloud.com/workbuddy/saas/win32-x64-user/WorkBuddy-win32-x64-user-5.13.2.46730741-396a5079.exe>
+- 官方最新版：<https://www.workbuddy.cn/>
+
+GitHub 较慢时可作为备用：实测过的 WorkBuddy 安装包（5.13.2 推荐版、5.8.3 回退版）附在 [v1.26.0 Release](https://github.com/HMuSeaB/wbmux/releases/tag/v1.26.0) 附件中，按需取用：
 
 ```bash
 # 启动图形管理界面（Windows 下双击 wbmux.exe 效果相同）

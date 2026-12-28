@@ -1,10 +1,12 @@
 package inject
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // devToolsActivePortCandidates 是各档位可能写入 DevToolsActivePort 的目录。
@@ -53,7 +55,42 @@ func readDevToolsActivePort(path string) int {
 // 而 0 让 Chromium 自己挑，DevToolsActivePort 告诉我们挑了哪个——
 // 双开也不会互相抢。
 func DiscoverPorts() []int {
-	return discoverPorts(devToolsActivePortCandidates(), clientListeningPorts(), DefaultCDPPorts)
+	dirs := devToolsActivePortCandidates()
+	filePorts := activePortFilePorts(dirs)
+	// 文件里的端口如果确实有人监听，就不必再做进程枚举（Windows 上那一步
+	// 曾要起 tasklist/netstat，每 3 秒 ≈1 秒）。文件过期或端口没人听时，
+	// 仍会落到 clientListeningPorts 找随机端口。
+	live := make([]int, 0, len(filePorts))
+	for _, p := range filePorts {
+		if portReachable(p) {
+			live = append(live, p)
+		}
+	}
+	if len(live) > 0 {
+		return discoverPorts(nil, live, DefaultCDPPorts)
+	}
+	return discoverPorts(nil, append(filePorts, clientListeningPorts()...), DefaultCDPPorts)
+}
+
+// activePortFilePorts 从各候选目录的 DevToolsActivePort 取端口（去重由调用方做）。
+func activePortFilePorts(dirs []string) []int {
+	var out []int
+	for _, dir := range dirs {
+		if p := readDevToolsActivePort(filepath.Join(dir, "DevToolsActivePort")); p > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// portReachable 只做一次回环 TCP 探测，判断端口是否真的在监听。
+func portReachable(port int) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 // discoverPorts 是可测的内层：目录、额外候选、回退端口都从参数来。

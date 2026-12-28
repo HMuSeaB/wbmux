@@ -164,3 +164,36 @@ func TestStorageExcludeNeedsConfirm(t *testing.T) {
 		t.Error("撤销后不应再有产物规则")
 	}
 }
+
+// TestStoragePrunePermanentMode 确认勾选「永久删除」时走物理删除，
+// 返回 mode=permanent，且不会碰范围外的文件。
+func TestStoragePrunePermanentMode(t *testing.T) {
+	root := seedStorageTree(t)
+	s := newStorageTestServer(t, root)
+	oldLog := filepath.Join(root, "logs", "old.log")
+	newLog := filepath.Join(root, "logs", "new.log")
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/storage/prune",
+		strings.NewReader(`{"dryRun":false,"confirm":true,"kinds":["logs"],"permanent":true}`))
+	s.handleStoragePrune(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码 %d，body=%s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v", err)
+	}
+	if out["executed"] != true {
+		t.Fatalf("应执行清理，得到 %v", out["executed"])
+	}
+	if out["mode"] != "permanent" {
+		t.Errorf("mode = %v，期望 permanent", out["mode"])
+	}
+	if _, err := os.Stat(oldLog); !os.IsNotExist(err) {
+		t.Errorf("旧日志应被永久删除，stat err=%v", err)
+	}
+	if _, err := os.Stat(newLog); err != nil {
+		t.Errorf("范围外的新日志不应被动，stat err=%v", err)
+	}
+}

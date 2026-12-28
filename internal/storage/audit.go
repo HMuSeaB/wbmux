@@ -107,6 +107,10 @@ func (o Options) Fill() Options {
 type Category struct {
 	Key   Kind   `json:"key"`
 	Label string `json:"label"`
+	// Dir 是该类别对应的目录，供界面「打开文件夹」在资源管理器里核对内容。
+	// 同一类别可能散落在多个子目录（如 modify_backup 在每个会话下），
+	// 这里给的是覆盖它的最上层目录。
+	Dir   string `json:"dir,omitempty"`
 	Bytes int64  `json:"bytes"`
 	Files int    `json:"files"`
 	// Reclaimable 是按当前判据**可回收**的部分：旧文件，或（备份里）
@@ -282,6 +286,7 @@ func Scan(root string, opts Options) (Report, error) {
 
 	for _, k := range KindOrder {
 		c := sums[k]
+		c.Dir = categoryDir(root, k)
 		out.TotalBytes += c.Bytes
 		out.Categories = append(out.Categories, *c)
 	}
@@ -289,6 +294,28 @@ func Scan(root string, opts Options) (Report, error) {
 		return indexOf(out.Categories[i].Key) < indexOf(out.Categories[j].Key)
 	})
 	return out, nil
+}
+
+// categoryDir 返回某个类别对应的可打开目录（界面「打开文件夹」用）。
+func categoryDir(root string, k Kind) string {
+	switch k {
+	case KindBackups, KindEmptySessions:
+		return filepath.Join(root, "workspace", "sessions")
+	case KindLogs:
+		return filepath.Join(root, "logs")
+	case KindSandboxLogs:
+		return filepath.Join(root, "logs", "sandbox")
+	case KindTraces:
+		return filepath.Join(root, "traces")
+	case KindClipboard:
+		return filepath.Join(root, "clipboard-images")
+	case KindChangesDetail:
+		return filepath.Join(root, "changes-detail")
+	case KindFileHistory:
+		return filepath.Join(root, "file-history")
+	default:
+		return root
+	}
 }
 
 func indexOf(k Kind) int {

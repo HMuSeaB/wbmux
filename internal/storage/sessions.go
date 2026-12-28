@@ -29,6 +29,8 @@ type SessionUsage struct {
 	ID      string `json:"id"`
 	Title   string `json:"title,omitempty"`
 	Project string `json:"project,omitempty"`
+	// Dir 是该会话在 workspace/sessions 下的目录，界面「打开文件夹」用。
+	Dir     string `json:"dir,omitempty"`
 	Backup  int64  `json:"backupBytes"`
 	Meta    int64  `json:"metaBytes"`
 	Other   int64  `json:"otherBytes"`
@@ -62,7 +64,7 @@ func Sessions(root string, opts Options) []SessionUsage {
 		if !e.IsDir() {
 			continue
 		}
-		usage := SessionUsage{ID: e.Name()}
+		usage := SessionUsage{ID: e.Name(), Dir: filepath.Join(sessRoot, e.Name())}
 		if info, err := e.Info(); err == nil {
 			usage.LastMod = info.ModTime().UnixMilli()
 		}

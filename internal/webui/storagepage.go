@@ -21,6 +21,7 @@ package webui
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"sort"
 
 	"github.com/HMuSeaB/wbmux/internal/sessions"
@@ -76,6 +77,9 @@ type pruneRequest struct {
 	BuildArtifacts bool     `json:"buildArtifacts"`
 	// All 为真时忽略年龄：整个类别都清（"全部"范围）。
 	All bool `json:"all"`
+	// Permanent 为真时直接物理删除（不进回收站），删了无法恢复。
+	// 默认仍是移入回收站；只有前端明确勾选并二次确认才会传 true。
+	Permanent bool `json:"permanent"`
 	// SessionID 非空时只清这一个会话的备份（排行榜上的"清这条"）。
 	SessionID string `json:"sessionId"`
 	// SessionIDs 是项目级清理：一次清一组会话的备份。
@@ -127,9 +131,14 @@ func (s *Server) handleStoragePrune(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 预演：只回计划。前端拿它渲染"将清理 N 个文件 / M MB"。
+	mode := "trash"
+	if req.Permanent {
+		mode = "permanent"
+	}
 	if req.DryRun || !req.Confirm {
 		writeJSON(w, map[string]any{
 			"executed": false,
+			"mode":     mode,
 			"plan":     plan,
 		})
 		return
@@ -137,12 +146,32 @@ func (s *Server) handleStoragePrune(w http.ResponseWriter, r *http.Request) {
 
 	// 用批处理：备份动辄上万个小文件，逐条移回收站在本机要十几分钟。
 	// 批内失败会自动退化为逐条重试，所以 failed 仍然是单条可信的。
-	res := storage.ExecuteBatched(plan, sessions.MoveToTrashMany, sessions.MoveToTrash, 200)
+	var res storage.Result
+	if req.Permanent {
+		// 永久删除：逐条 os.Remove（批量回调里连续删，失败按文件回退定位），
+		// 目录项走 RemoveAll。不进回收站，所以必须在界面上二次确认。
+		res = storage.ExecuteBatched(plan, removeFilesPermanent, storage.RemoveAll, 200)
+	} else {
+		res = storage.ExecuteBatched(plan, sessions.MoveToTrashMany, sessions.MoveToTrash, 200)
+	}
 	writeJSON(w, map[string]any{
 		"executed": true,
+		"mode":     mode,
 		"plan":     plan,
 		"result":   res,
 	})
+}
+
+// removeFilesPermanent 批量永久删除文件（不进回收站）。
+// 单个失败不中断，返回第一个错误让 ExecuteBatched 退化为逐条重试定位。
+func removeFilesPermanent(paths []string) error {
+	var firstErr error
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // excludeRequest 是排除规则的变更请求。Action 只有 add / remove 两值。

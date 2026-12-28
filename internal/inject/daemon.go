@@ -2,6 +2,7 @@ package inject
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 )
@@ -94,11 +95,15 @@ func Sync(port int, embedURL string, stats StatsProvider) (injected, connected b
 
 	// 端口连上就算 connected，后面无论注入成功与否都不影响这个事实。
 	injected = false
-	tag, err := InstalledTag(c, 2*time.Second)
+
+	// 一次 Runtime.evaluate 查完三件事：面板标记、路由钩子、主题样式状态。
+	// 以前每轮 3 秒要发 4 次 evaluate（其中一次内嵌 6KB CSS），在渲染进程
+	// 里反复执行脚本；现在稳态只有这一次轻量探测，样式没变化就不再重写。
+	st, err := probePanelState(c, 2*time.Second)
 	if err != nil {
 		return false, true
 	}
-	if tag != TagFor(embedURL) {
+	if st.Tag != TagFor(embedURL) {
 		if ok, err := Inject(c, embedURL, 5*time.Second); err == nil && ok {
 			injected = true
 		}
@@ -106,14 +111,15 @@ func Sync(port int, embedURL string, stats StatsProvider) (injected, connected b
 
 	// 路由钩子装一次就够：之后切页会通过 __wbmux_route_kick__ 主动催一轮，
 	// 不必等 3 秒巡检。装在主题活动之前，第一次切入页面就能被接住。
-	if err := ensureRouteHook(c); err != nil {
-		// 静默：钩子失败只是退化成纯轮询。
+	if !st.Hook {
+		_ = ensureRouteHook(c)
 	}
 
 	// 界面优化：独立 style 标签，按内容 hash 比对。改 ~/.wbmux/theme.css
 	// 之后最多 3 秒自动生效，不用重启客户端，也不影响胶囊。
-	if _, err := EnsureTheme(c, ThemeCSS()); err != nil {
-		// 静默：主题挂了胶囊照常工作。
+	css := ThemeCSS()
+	if st.ThemeHash != themeHash(css) || !st.ThemePositionOK {
+		_, _ = EnsureTheme(c, css)
 	}
 
 	// 指标刷新放在注入之后：刚注入的新胶囊先拿到数字，不用等下一轮。
@@ -135,4 +141,47 @@ func Sync(port int, embedURL string, stats StatsProvider) (injected, connected b
 		}
 	}
 	return injected, true
+}
+
+// panelProbe 是页面当前注入状态的一次快照。
+type panelProbe struct {
+	Tag             string `json:"tag"`
+	Hook            bool   `json:"hook"`
+	ThemeHash       string `json:"themeHash"`
+	ThemePositionOK bool   `json:"themePositionOk"`
+}
+
+// probePanelState 用一次轻量 Runtime.evaluate 取回面板/钩子/主题状态。
+func probePanelState(c *Client, timeout time.Duration) (panelProbe, error) {
+	expr := `(function () {
+  var el = document.getElementById("wbmux-theme");
+  var head = document.head || document.getElementsByTagName("head")[0];
+  var hash = "", posOk = false;
+  if (el) {
+    hash = el.getAttribute("data-wbmux-hash") || "";
+    posOk = !!head && el.parentNode === head;
+    if (posOk) {
+      for (var sib = el.nextElementSibling; sib; sib = sib.nextElementSibling) {
+        if (sib.tagName === "STYLE" || sib.tagName === "LINK") { posOk = false; break; }
+      }
+    }
+  }
+  return JSON.stringify({
+    tag: window.__wbmuxPanelVersion || "",
+    hook: !!(window.__wbmux_route_hook && window.__wbmux_route_kick__),
+    themeHash: hash,
+    themePositionOk: posOk
+  });
+})()`
+	raw, err := c.EvalString(expr, timeout)
+	if err != nil {
+		return panelProbe{}, err
+	}
+	var p panelProbe
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			return panelProbe{}, err
+		}
+	}
+	return p, nil
 }

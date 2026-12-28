@@ -17,6 +17,50 @@
     return n + " B";
   }
 
+  // storageOpenFolder 调系统资源管理器打开目录（只读核对，不删任何东西）。
+  // 清理前先看一眼"这到底是什么"，比只给数字更让人放心。
+  function storageOpenFolder(path) {
+    if (!path) return;
+    api("/api/open-folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: path })
+    }).catch(function (e) { toast("打开文件夹失败：" + e.message, "bad"); });
+  }
+
+  // storageFolderBtn 生成统一的「打开文件夹」按钮，title 里带完整路径方便悬停核对。
+  function storageFolderBtn(path, label) {
+    var btn = el("button", {
+      class: "ghost compact",
+      text: label || "打开文件夹",
+      title: path || "没有可打开的目录"
+    });
+    if (!path) {
+      btn.disabled = true;
+    } else {
+      btn.addEventListener("click", function () { storageOpenFolder(path); });
+    }
+    return btn;
+  }
+
+  // storagePermanent 读取"永久删除（不进回收站）"开关。
+  // 默认关闭；只有用户主动勾选才在 prune 请求里带 permanent=true。
+  function storagePermanent() {
+    var chk = document.getElementById("chk-storage-permanent");
+    return !!(chk && chk.checked);
+  }
+
+  // storagePruneConfirm 统一清理确认框：普通模式说明进回收站可还原；
+  // 永久模式明确警告并要二次确认，避免一键把备份彻底删光。
+  function storagePruneConfirm(title, detail, perm) {
+    if (!perm) {
+      return confirm(title + "\n\n" + detail + "\n全部移入回收站，可以还原。\n\n继续？");
+    }
+    return confirm(title + "\n\n" + detail +
+      "\n\n⚠️ 已勾选「永久删除」：不进回收站，删了无法恢复！\n\n继续？") &&
+      confirm("再次确认：以上内容将被永久删除且无法恢复。\n\n确定继续？");
+  }
+
   // storageRange 返回当前选择：{all:boolean, days:number}。
   //
   // 为什么要有"全部"：默认 14 天判据下，一个刚清过不久的机器会显示
@@ -82,7 +126,7 @@
 
     var table = el("table", { class: "stable" });
     var head = el("tr");
-    ["类别", "占用", "文件数", "可回收", ""].forEach(function (t) {
+    ["类别", "占用", "文件数", "可回收", "查看", "清理"].forEach(function (t) {
       head.appendChild(el("th", { text: t }));
     });
     table.appendChild(head);
@@ -98,6 +142,9 @@
         text: canFree ? storageBytes(c.reclaimableBytes) : "—",
         style: canFree ? "" : "opacity:.45"
       }));
+      var open = el("td", { class: "act" });
+      open.appendChild(storageFolderBtn(c.dir, "打开文件夹"));
+      tr.appendChild(open);
       var act = el("td", { class: "act" });
       // 没有可回收项时不放按钮：点了什么都不会发生，比给出一个假按钮更糟。
       if (canFree) {
@@ -116,7 +163,8 @@
       class: "hint",
       style: "margin-top:10px",
       text: "共 " + storageBytes(rep.totalBytes || 0) + "，按当前判据可回收 " + storageBytes(total) +
-        "；会话目录 " + (rep.sessionsTotal || 0) + " 个，其中空壳 " + (rep.sessionsEmpty || 0) + " 个。"
+        "；会话目录 " + (rep.sessionsTotal || 0) + " 个，其中空壳 " + (rep.sessionsEmpty || 0) + " 个。" +
+        (rep.root ? "数据目录：" + rep.root + "。清理前可先点「打开文件夹」核对内容。" : "")
     }));
     if (!total && rep.categories && rep.categories.length) {
       var anyBytes = 0;
@@ -207,15 +255,18 @@
 
   function pruneProject(p) {
     var name = p.project || "未知项目";
-    if (!confirm("清理项目「" + name + "」下 " + (p.sessions || 0) + " 条会话的备份：\n\n" +
-      "将回收 " + storageBytes(p.reclaimableBytes) + "\n" +
-      "只动这些会话的 modify_backup，不碰对话正文。\n全部移入回收站，可以还原。\n\n继续？")) return;
+    var perm = storagePermanent();
+    if (!storagePruneConfirm(
+      "清理项目「" + name + "」下 " + (p.sessions || 0) + " 条会话的备份：",
+      "将回收 " + storageBytes(p.reclaimableBytes) + "\n只动这些会话的 modify_backup，不碰对话正文。",
+      perm)) return;
     api("/api/storage/prune", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         dryRun: false,
         confirm: true,
+        permanent: perm,
         sessionIds: p.ids || [],
         days: storageRange().days,
         emptyDays: 7,
@@ -225,7 +276,7 @@
     })
       .then(function (out) {
         var r = out.result || {};
-        toast("已回收 " + storageBytes(r.trashedBytes || 0), r.failed ? "bad" : "ok");
+        toast((perm ? "已永久删除 " : "已回收 ") + storageBytes(r.trashedBytes || 0), r.failed ? "bad" : "ok");
         loadStorage();
       })
       .catch(function (e) { toast("清理失败：" + e.message, "bad"); });
@@ -251,7 +302,7 @@
     }
     var table = el("table", { class: "stable" });
     var head = el("tr");
-    ["项目", "占用", "文件数", "说明"].forEach(function (t) { head.appendChild(el("th", { text: t })); });
+    ["项目", "占用", "文件数", "说明", "查看"].forEach(function (t) { head.appendChild(el("th", { text: t })); });
     table.appendChild(head);
     list.forEach(function (o) {
       var tr = el("tr");
@@ -259,6 +310,9 @@
       tr.appendChild(el("td", { class: "num", text: storageBytes(o.bytes) }));
       tr.appendChild(el("td", { class: "num", text: String(o.files || 0) }));
       tr.appendChild(el("td", { class: "sess-muted", text: o.note || "" }));
+      var act = el("td", { class: "act" });
+      act.appendChild(storageFolderBtn(o.dir, "打开目录"));
+      tr.appendChild(act);
       table.appendChild(tr);
     });
     box.appendChild(table);
@@ -325,14 +379,17 @@
       tr.appendChild(el("td", { class: "num", text: storageBytes(s.bytes || 0) }));
       tr.appendChild(el("td", { text: storageWhen(s.lastModMs) }));
       var act = el("td", { class: "act" });
+      var actions = el("div", { style: "display:flex;gap:6px;justify-content:flex-end;align-items:center" });
+      actions.appendChild(storageFolderBtn(s.dir, "打开目录"));
       if ((s.reclaimableBytes || 0) > 0) {
         var btn = el("button", { text: "清这条" });
         btn.addEventListener("click", function () { pruneSession(s); });
-        act.appendChild(btn);
+        actions.appendChild(btn);
       } else if ((s.backupBytes || 0) > 0) {
         // 有备份但按当前范围不算"可回收"——直接说破，否则用户以为没得清。
-        act.appendChild(el("span", { class: "sess-muted", text: "范围外" }));
+        actions.appendChild(el("span", { class: "sess-muted", text: "范围外" }));
       }
+      act.appendChild(actions);
       tr.appendChild(act);
       table.appendChild(tr);
     });
@@ -351,16 +408,18 @@
   // pruneSession 清单个会话的备份。
   function pruneSession(s) {
     var name = s.title || ("会话 " + (s.id || "").slice(0, 8));
-    if (!confirm("清理「" + name + "」的备份：\n\n" +
-      "将回收 " + storageBytes(s.reclaimableBytes) + "\n" +
-      "只动这个会话的 modify_backup，不碰对话正文与其他会话。\n" +
-      "全部移入回收站，可以还原。\n\n继续？")) return;
+    var perm = storagePermanent();
+    if (!storagePruneConfirm(
+      "清理「" + name + "」的备份：",
+      "将回收 " + storageBytes(s.reclaimableBytes) + "\n只动这个会话的 modify_backup，不碰对话正文与其他会话。",
+      perm)) return;
     api("/api/storage/prune", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         dryRun: false,
         confirm: true,
+        permanent: perm,
         sessionId: s.id,
         days: storageRange().days,
         emptyDays: 7,
@@ -370,7 +429,7 @@
     })
       .then(function (out) {
         var r = out.result || {};
-        toast("已回收 " + storageBytes(r.trashedBytes || 0), r.failed ? "bad" : "ok");
+        toast((perm ? "已永久删除 " : "已回收 ") + storageBytes(r.trashedBytes || 0), r.failed ? "bad" : "ok");
         loadStorage();
       })
       .catch(function (e) { toast("清理失败：" + e.message, "bad"); });
@@ -379,15 +438,18 @@
   // pruneStorage 对单个类别执行清理。确认框里写清"多少、去哪"，
   // 因为用户真正要判断的是"这些文件是不是我还能找回来的"。
   function pruneStorage(cat) {
-    if (!confirm("清理「" + cat.label + "」：\n\n" +
-      "将回收 " + storageBytes(cat.reclaimableBytes) + "（" + cat.reclaimableFiles + " 个文件）\n" +
-      "全部移入回收站，可以还原。\n\n继续？")) return;
+    var perm = storagePermanent();
+    if (!storagePruneConfirm(
+      "清理「" + cat.label + "」：",
+      "将回收 " + storageBytes(cat.reclaimableBytes) + "（" + cat.reclaimableFiles + " 个文件）",
+      perm)) return;
     api("/api/storage/prune", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         dryRun: false,
         confirm: true,
+        permanent: perm,
         kinds: [cat.key],
         days: storageRange().days,
         emptyDays: 7,
@@ -397,7 +459,7 @@
     })
       .then(function (out) {
         var r = out.result || {};
-        var msg = "已回收 " + storageBytes(r.trashedBytes || 0);
+        var msg = (perm ? "已永久删除 " : "已回收 ") + storageBytes(r.trashedBytes || 0);
         if (r.failed) msg += "，" + r.failed + " 个失败（可能被占用）";
         toast(msg, r.failed ? "bad" : "ok");
         loadStorage();
@@ -527,6 +589,16 @@
   }
 
   document.getElementById("btn-storage-scan").addEventListener("click", loadStorage);
+  var btnStorageRoot = document.getElementById("btn-storage-open-root");
+  if (btnStorageRoot) {
+    btnStorageRoot.addEventListener("click", function () {
+      if (storageLast && storageLast.root) {
+        storageOpenFolder(storageLast.root);
+      } else {
+        toast("还没盘点完成，稍后再试", "info");
+      }
+    });
+  }
   document.getElementById("chk-storage-artifacts").addEventListener("change", loadStorage);
   document.getElementById("storage-range").addEventListener("change", loadStorage);
   document.getElementById("btn-storage-exclude-add").addEventListener("click", function () {
