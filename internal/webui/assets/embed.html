@@ -326,6 +326,48 @@
   }
   .spark-max { font-variant-numeric: tabular-nums; }
 
+  /* ---- 当前对话：面板唯一的主卡片 ----
+     一屏只留一个实心 accent 按钮（.handoff-btn）。标题单行省略，右上角只给
+     一句"多久前写入"——上次写入几小时前也如实显示，不再变成"未检测到"。 */
+  .cur-card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+  }
+  .cur-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+  .cur-age { font-size: 10.5px; color: var(--ink-3); white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
+  .cur-age.live { color: var(--ok); }
+  .cur-title {
+    font-size: 13px; font-weight: 600; color: var(--ink-0); line-height: 1.5;
+    margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* ---- 「更多」折叠区：渐进式披露 ----
+     面板是 400×600 的浮层，不是页面：默认只留主指标、当前对话与那一个主按钮，
+     额度/用量/操作/清理/端点全部收进来（design-vault 降噪手册：低频动作与详情
+     不进首屏）。组内不再套灰底卡片，用分隔线分节，避免"卡片里的卡片"。 */
+  .more {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 10px; margin-bottom: 10px; overflow: hidden;
+  }
+  .more > summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px;
+    padding: 9px 12px; font-size: 11px; color: var(--ink-2);
+    font-weight: 600; letter-spacing: .5px;
+  }
+  .more > summary::-webkit-details-marker { display: none; }
+  .more > summary::after { content: "▾"; margin-left: auto; color: var(--ink-3); font-size: 9px; }
+  .more[open] > summary::after { content: "▴"; }
+  .more-hint { font-weight: 500; color: var(--ink-3); font-size: 10.5px; letter-spacing: 0; }
+  .more-body { border-top: 1px solid var(--border); padding: 2px 12px 2px; }
+  .more-body .card, .more-body details.card {
+    background: transparent; border: none; border-radius: 0;
+    border-bottom: 1px solid var(--border); margin: 0; padding: 10px 0;
+  }
+  .more-body > :last-child { border-bottom: none; }
+  .more-body .card-title { margin-bottom: 7px; }
+  .more-body .spark { margin: 0; }
+  .more-body .spark-head { margin-bottom: 5px; }
+
 </style>
 </head>
 <body>
@@ -368,62 +410,82 @@
   </div>
 </div>
 
-<div class="spark-wrap">
-  <div class="spark-head"><span>近 30 天</span><span class="spark-max" id="spark-max"></span></div>
-  <div class="spark" id="spark"></div>
-</div>
-
 <div class="src-line" id="src-line" style="display:none"></div>
 
-<div class="card" id="quota-card" style="display:none">
-  <div class="card-title">额度</div>
-  <div class="quota-model" id="quota-model" style="display:none"></div>
-  <div class="quota-rows" id="quota-rows"></div>
+<!-- 当前对话：面板的主卡片，唯一实心 accent 按钮在这里。
+     识别口径是"最近写入的会话"，不是"30 分钟内有写入的会话"——
+     切回几小时前的对话阅读时照样能一键交接（后端 /api/embed/current 返回 ageSec/active）。 -->
+<div class="cur-card">
+  <div class="cur-head">
+    <span class="ctx-label">当前对话</span>
+    <span class="cur-age" id="handoff-cur-age"></span>
+  </div>
+  <div class="cur-title" id="handoff-cur-title">识别中…</div>
+  <button class="handoff-btn" id="handoff-cur-btn">交接当前对话并复制提示词</button>
 </div>
 
-<div class="card tight">
-  <div class="clients">
-    <div class="client-row">
-      <span class="name">国内</span>
-      <span class="pid" id="cn-pid"></span>
-      <span class="st off" id="cn-st">检测中</span>
+<!-- 其余全部收进「更多」（默认收起）：低频动作与详情不进首屏，
+     打开面板不滚动就能看完主指标 + 当前对话。 -->
+<details class="more" id="more-card">
+  <summary>更多 <span class="more-hint">额度 · 用量 · 操作 · 清理</span></summary>
+  <div class="more-body">
+
+    <div class="card" id="quota-card" style="display:none">
+      <div class="card-title">额度</div>
+      <div class="quota-model" id="quota-model" style="display:none"></div>
+      <div class="quota-rows" id="quota-rows"></div>
     </div>
-    <div class="client-row">
-      <span class="name">国际</span>
-      <span class="pid" id="intl-pid"></span>
-      <span class="st off" id="intl-st">检测中</span>
+
+    <div class="card">
+      <div class="card-title">近 30 天</div>
+      <div class="spark-head"><span></span><span class="spark-max" id="spark-max"></span></div>
+      <div class="spark" id="spark"></div>
     </div>
-  </div>
-</div>
 
-<div class="card">
-  <div class="card-title">操作</div>
-  <div class="actions">
-    <button class="primary" id="btn-inject">
-      注入免费模型
-      <span class="sub">→ 国内端</span>
-    </button>
-    <button id="btn-inject-back">
-      反向注入
-      <span class="sub">→ 国际端</span>
-    </button>
-    <button id="btn-both">
-      智能双开
-      <span class="sub">未开则启动</span>
-    </button>
-    <button id="btn-restart">
-      重启客户端
-      <span class="sub">让注入生效</span>
-    </button>
-  </div>
-</div>
+    <div class="card">
+      <div class="card-title">客户端</div>
+      <div class="clients">
+        <div class="client-row">
+          <span class="name">国内</span>
+          <span class="pid" id="cn-pid"></span>
+          <span class="st off" id="cn-st">检测中</span>
+        </div>
+        <div class="client-row">
+          <span class="name">国际</span>
+          <span class="pid" id="intl-pid"></span>
+          <span class="st off" id="intl-st">检测中</span>
+        </div>
+      </div>
+    </div>
 
-<div class="card">
-  <div class="card-title">最近请求</div>
-  <div class="recent" id="recent-list">
-    <div class="recent-empty">加载中…</div>
-  </div>
-</div>
+    <div class="card">
+      <div class="card-title">操作</div>
+      <div class="actions">
+        <button class="primary" id="btn-inject">
+          注入免费模型
+          <span class="sub">→ 国内端</span>
+        </button>
+        <button id="btn-inject-back">
+          反向注入
+          <span class="sub">→ 国际端</span>
+        </button>
+        <button id="btn-both">
+          智能双开
+          <span class="sub">未开则启动</span>
+        </button>
+        <button id="btn-restart">
+          重启客户端
+          <span class="sub">让注入生效</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">最近请求</div>
+      <div class="recent" id="recent-list">
+        <div class="recent-empty">加载中…</div>
+      </div>
+    </div>
 
 <details class="card" id="projclean-card">
   <summary class="card-title">项目清理 <span id="pc-count"></span></summary>
@@ -439,12 +501,8 @@
 </details>
 
 <details class="card" id="handoff-card">
-  <summary class="card-title">会话交接 <span id="handoff-count"></span></summary>
-  <div class="handoff-cur" id="handoff-cur">
-    <div class="hc-line"><span class="hc-label">当前对话</span><span class="hc-title" id="handoff-cur-title">识别中…</span></div>
-    <button class="handoff-btn" id="handoff-cur-btn">交接当前对话并复制提示词</button>
-  </div>
-  <div class="handoff-sep">最近交接（点一条看内容）</div>
+  <summary class="card-title">交接文档 <span id="handoff-count"></span></summary>
+  <div class="handoff-sep" style="margin:2px 0 4px">最近交接（点一条看内容）</div>
   <div id="handoff-list"><div class="recent-empty">加载中…</div></div>
   <pre class="handoff-view" id="handoff-view" style="display:none"></pre>
 </details>
@@ -460,6 +518,9 @@
   <div class="endpoint">
     <code id="ep-search"></code>
     <button data-copy="ep-search">复制</button>
+  </div>
+</details>
+
   </div>
 </details>
 
@@ -758,20 +819,39 @@
     });
   }
 
+  // 距最后写入多久：面板上写「4 小时前」，比一句"未检测到正在进行的对话"有用。
+  function agoText(sec) {
+    sec = Math.max(0, Math.round(sec || 0));
+    if (sec < 60) return "刚刚";
+    if (sec < 3600) return Math.floor(sec / 60) + " 分钟前";
+    if (sec < 86400) return Math.floor(sec / 3600) + " 小时前";
+    return Math.floor(sec / 86400) + " 天前";
+  }
   function loadCurrent() {
     api("/api/embed/current").then(function (res) {
       var t = document.getElementById("handoff-cur-title");
       var btn = document.getElementById("handoff-cur-btn");
+      var age = document.getElementById("handoff-cur-age");
       if (res && res.detected) {
-        t.textContent = (res.title || "(无标题)") + " · " + (res.id || "").slice(0, 8);
-        t.title = res.title || "";
+        // 后端返回"最近写入的会话"（不设活跃窗口），active=false 表示它已不在
+        // 30 分钟活跃窗口里——照样可以交接，只是把"多久前写入"如实写在右上角。
+        var title = res.title || "(无标题)";
+        t.textContent = title;
+        t.title = title + (res.id ? " · " + res.id : "");
+        if (age) {
+          var idShort = (res.id || "").slice(0, 8);
+          var when = res.active ? "活跃" : agoText(res.ageSec) + "写入";
+          age.textContent = when + (idShort ? " · " + idShort : "");
+          age.className = "cur-age" + (res.active ? " live" : "");
+        }
         btn.disabled = false;
         btn.textContent = "交接当前对话并复制提示词";
       } else {
-        t.textContent = "未检测到正在进行的对话";
+        t.textContent = "没有可交接的对话";
         t.title = (res && res.reason) || "";
+        if (age) { age.textContent = ""; age.className = "cur-age"; }
         btn.disabled = true;
-        btn.textContent = "没有可交接的当前对话";
+        btn.textContent = "暂无可交接的对话";
       }
     }).catch(function () { /* 面板里失败不打扰 */ });
   }
