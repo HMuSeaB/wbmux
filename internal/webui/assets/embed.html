@@ -91,11 +91,22 @@
   .r-meta { flex: none; color: var(--ink-3); font-size: 10.5px; font-family: Consolas, monospace; }
   .recent-empty { color: var(--ink-3); font-size: 11px; }
   /* 最近交接：小面板承载交接文档的"过多内容"（会话中心只复制短提示词） */
-  .handoff-item { padding: 5px 0; border-bottom: 1px solid var(--border); cursor: pointer; min-width: 0; }
+  .handoff-item { position: relative; padding: 5px 22px 5px 0; border-bottom: 1px solid var(--border); cursor: pointer; min-width: 0; }
   .handoff-item:last-child { border-bottom: none; }
   .handoff-item:hover .t { color: var(--brand); }
   .handoff-item .t { font-size: 11.5px; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .handoff-item .m { font-size: 10.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 删除单份交接：行尾一个小 ×，平时安静，悬停才转砖红 */
+  .handoff-item .handoff-del {
+    position: absolute; right: 0; top: 7px; width: 18px; height: 18px; padding: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; line-height: 1; color: var(--ink-3);
+    background: transparent; border: none; border-radius: 5px; opacity: .55;
+  }
+  .handoff-item:hover .handoff-del, .handoff-item .handoff-del:focus { opacity: 1; }
+  .handoff-item .handoff-del:hover { color: var(--bad); background: rgba(194, 91, 78, 0.12); }
+  .handoff-tools { margin-top: 8px; display: flex; justify-content: flex-end; }
+  .handoff-tools .pc-btn2 { padding: 4px 10px; font-size: 11px; }
   .handoff-view { margin-top: 8px; padding: 8px 9px; max-height: 240px; overflow: auto; background: rgba(0,0,0,0.22);
                   border: 1px solid var(--border); border-radius: 6px; white-space: pre-wrap; word-break: break-word;
                   font: 11px/1.6 "Cascadia Code", Consolas, monospace; color: var(--ink-1); }
@@ -526,6 +537,9 @@
         <div class="handoff-sep" style="margin:2px 0 4px">最近交接（点一条看内容）</div>
         <div id="handoff-list"><div class="recent-empty">加载中…</div></div>
         <pre class="handoff-view" id="handoff-view" style="display:none"></pre>
+        <div class="handoff-tools">
+          <button type="button" class="pc-btn2" id="handoff-clean-btn">清理旧交接（保留最近 5 份）</button>
+        </div>
       </div>
     </div>
 
@@ -900,11 +914,33 @@
         var t = document.createElement("div"); t.className = "t"; t.textContent = it.title || it.file;
         var m = document.createElement("div"); m.className = "m";
         m.textContent = fmtHandoffTime(it.createdAt) + " · " + it.file;
-        el.appendChild(t); el.appendChild(m);
+        // 行尾删除：确认后只删这一份，删完重拉列表（打开中的预览一并收起）。
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "handoff-del";
+        del.textContent = "×";
+        del.title = "删除这份交接文档";
+        del.setAttribute("aria-label", "删除 " + (it.title || it.file));
+        del.onclick = function (ev) {
+          ev.stopPropagation();
+          if (!confirm("删除交接文档「" + (it.title || it.file) + "」？\n此操作不可恢复。")) return;
+          post("/api/embed/handoff/delete", { file: it.file }).then(function () {
+            toast("已删除交接文档");
+            closeHandoffView();
+            loadHandoffs();
+          }).catch(function (e) { toast("删除失败：" + e.message, true); });
+        };
+        el.appendChild(t); el.appendChild(m); el.appendChild(del);
         el.onclick = function () { openHandoff(it.file); };
         box.appendChild(el);
       });
     }).catch(function () { /* 小面板里失败不打扰，下次轮询重试 */ });
+  }
+  function closeHandoffView() {
+    var v = document.getElementById("handoff-view");
+    if (!v) return;
+    v.style.display = "none";
+    v.textContent = "";
   }
   function openHandoff(file) {
     api("/api/embed/handoff?file=" + encodeURIComponent(file)).then(function (res) {
@@ -1481,6 +1517,23 @@
 
   document.getElementById("handoff-cur-btn").addEventListener("click", handoffCurrent);
   document.getElementById("pc-preview-btn").addEventListener("click", pcPreview);
+
+  // 清理旧交接：只保留最近 5 份。列表按会话去重只显示最新一份，磁盘上同
+  // 一会话的旧版看不见——这个动作按文件时间全局清理，会连它们一起带走。
+  document.getElementById("handoff-clean-btn").addEventListener("click", function () {
+    if (!confirm("清理旧交接文档：只保留最近 5 份，其余全部删除（含同一会话的历史旧版）。\n此操作不可恢复，继续？")) return;
+    var btn = this;
+    btn.disabled = true;
+    post("/api/embed/handoff/clean", { keep: 5 }).then(function (v) {
+      toast(v.removed ? "已删除 " + v.removed + " 份旧交接" : "没有需要清理的旧交接");
+      closeHandoffView();
+      loadHandoffs();
+      btn.disabled = false;
+    }).catch(function (e) {
+      toast("清理失败：" + e.message, true);
+      btn.disabled = false;
+    });
+  });
 
   // 主区的横向 tab：下面八块东西按用途分四页（额度 / 用量 / 操作 / 会话）。
   // 项目清理以前是 details 的 toggle 触发加载，现在跟「会话」页走。

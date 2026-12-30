@@ -695,6 +695,94 @@ func ReadHandoff(dir, file string) (string, error) {
 	return string(raw), nil
 }
 
+// DeleteHandoff 删除一份交接文档（只允许 handoffs 目录下的 handoff_*.md）。
+//
+// 文件名先过与 ReadHandoff 同一套校验：只接受 basename、.md 后缀、
+// handoff_ 前缀——挡住 `..\\..\\config.json` 这类路径穿越。
+func DeleteHandoff(dir, file string) error {
+	if strings.TrimSpace(dir) == "" {
+		var err error
+		dir, err = HandoffDir()
+		if err != nil {
+			return err
+		}
+	}
+	if file == "" || file != filepath.Base(file) ||
+		!strings.HasPrefix(file, "handoff_") || !strings.HasSuffix(file, ".md") ||
+		strings.Contains(file, "..") || strings.ContainsAny(file, `/\`) {
+		return fmt.Errorf("非法的交接文件名")
+	}
+	if err := os.Remove(filepath.Join(dir, file)); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("交接文档不存在（可能已被删除）")
+		}
+		return fmt.Errorf("删除交接文档失败：%w", err)
+	}
+	return nil
+}
+
+// CleanHandoffs 只保留最近 keep 份交接文档（按修改时间倒序），其余 handoff_*.md
+// 删除；keep <= 0 表示全部清空。返回删除份数与释放字节数。
+//
+// 目录里可能残留同一会话的多份旧交接（旧版本每次生成都新建文件；列表按会话
+// 去重只展示最新一份），这里按文件时间全局排序清理，会连这些隐藏的旧文件
+// 一起带走。
+func CleanHandoffs(dir string, keep int) (removed int, freedBytes int64, err error) {
+	if strings.TrimSpace(dir) == "" {
+		dir, err = HandoffDir()
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	type hf struct {
+		name string
+		mod  time.Time
+		size int64
+	}
+	var files []hf
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "handoff_") || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, hf{name: name, mod: info.ModTime(), size: info.Size()})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].mod.Equal(files[j].mod) {
+			return files[i].mod.After(files[j].mod)
+		}
+		return files[i].name > files[j].name
+	})
+	if keep < 0 {
+		keep = 0
+	}
+	if keep >= len(files) {
+		return 0, 0, nil
+	}
+	for _, x := range files[keep:] {
+		if err := os.Remove(filepath.Join(dir, x.name)); err != nil {
+			continue
+		}
+		removed++
+		freedBytes += x.size
+	}
+	return removed, freedBytes, nil
+}
+
 // CurrentSessionWithin 是"当前对话"的活跃窗口：jsonl 最后写入在这么久以内才算。
 const CurrentSessionWithin = 30 * time.Minute
 

@@ -89,3 +89,32 @@ func TestEmbedHandoffRejectsBadFile(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbedHandoffDeleteRejectsBadFile(t *testing.T) {
+	env := newTestEnv(t, Options{})
+	for _, f := range []string{"", "config.json", "handoff_../x.md", "handoff_/x.md"} {
+		res := env.do(t, "POST", "/api/embed/handoff/delete", `{"file":"`+f+`"}`, true)
+		if res.code != 400 {
+			t.Errorf("非法文件名 %q 该 400，实际 %d：%s", f, res.code, res.body)
+		}
+	}
+	res := env.do(t, "GET", "/api/embed/handoff/delete", "", true)
+	if res.code != 405 {
+		t.Fatalf("该 405，实际 %d", res.code)
+	}
+}
+
+func TestEmbedHandoffCleanEmptyDir(t *testing.T) {
+	env := newTestEnv(t, Options{})
+	res := env.do(t, "POST", "/api/embed/handoff/clean", `{"keep":5}`, true)
+	if res.code != 200 {
+		t.Fatalf("该 200，实际 %d：%s", res.code, res.body)
+	}
+	var got struct {
+		Removed int `json:"removed"`
+	}
+	res.decode(t, &got)
+	if got.Removed != 0 {
+		t.Fatalf("空目录不该删任何文件，实际 removed=%d", got.Removed)
+	}
+}

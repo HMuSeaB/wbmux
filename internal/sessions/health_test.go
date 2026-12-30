@@ -349,3 +349,65 @@ func TestHandoffListDedupAndPrune(t *testing.T) {
 		t.Fatalf("列表应按会话去重只留最新，实际 %+v", items)
 	}
 }
+
+// TestDeleteAndCleanHandoffs 钉住交接文档的清理：单个删除挡路径穿越/非交接文件；
+// CleanHandoffs 按时间保留最近 keep 份，连同会话历史旧版一起删，非交接文件不碰。
+func TestDeleteAndCleanHandoffs(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	names := []string{
+		"handoff_aaaa1111_20261230_100001.md",
+		"handoff_aaaa1111_20261230_100002.md",
+		"handoff_bbbb2222_20261230_100003.md",
+		"handoff_cccc3333_20261230_100004.md",
+	}
+	for i, n := range names {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, []byte("# 会话交接：x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(time.Duration(i) * time.Minute)
+		_ = os.Chtimes(p, ts, ts)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"", "../x.md", "handoff_/x.md", "notes.md", "handoff_x.txt"} {
+		if err := DeleteHandoff(dir, bad); err == nil {
+			t.Errorf("非法文件名 %q 该被拒绝", bad)
+		}
+	}
+
+	removed, freed, err := CleanHandoffs(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 2 || freed <= 0 {
+		t.Fatalf("应删 2 份旧交接，实际 removed=%d freed=%d", removed, freed)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 3 { // 最近 2 份 + notes.md
+		t.Fatalf("应剩 3 个文件（2 交接 + notes.md），实际 %v", entries)
+	}
+	for _, e := range entries {
+		if e.Name() == names[0] || e.Name() == names[1] {
+			t.Errorf("最旧的两份该被清掉：%s", e.Name())
+		}
+	}
+
+	if err := DeleteHandoff(dir, names[3]); err != nil {
+		t.Fatalf("单个删除应成功: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, names[3])); !os.IsNotExist(err) {
+		t.Fatal("删除后文件不该还在")
+	}
+	// 清空：交接全删，其它文件保留
+	if _, _, err := CleanHandoffs(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ = os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "notes.md" {
+		t.Fatalf("keep=0 应清空所有交接但保留其它文件，实际 %v", entries)
+	}
+}

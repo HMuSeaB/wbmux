@@ -216,7 +216,60 @@ func (s *Server) handleEmbedCurrent(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleEmbedHandoffs 列出最近的交接文档（小面板「会话交接」用）。
+// handleEmbedHandoffDelete 删除一份交接文档（小面板「交接」里每行的 ×）。
+//
+// 只删 ~/.wbmux/handoffs 下的 handoff_*.md，文件名过与读取同一套校验。
+func (s *Server) handleEmbedHandoffDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
+		return
+	}
+	var req struct {
+		File string `json:"file"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<13)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体无法解析")
+		return
+	}
+	file := strings.TrimSpace(req.File)
+	if err := sessions.DeleteHandoff("", file); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.logf("删除交接文档：%s", file)
+	writeJSON(w, map[string]any{"ok": true, "file": file})
+}
+
+// handleEmbedHandoffClean 清理旧交接文档：只保留最近 keep 份（按修改时间）。
+//
+// keep <= 0 清空全部。按文件全局排序清理，同一会话的历史旧版一并带走。
+func (s *Server) handleEmbedHandoffClean(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
+		return
+	}
+	var req struct {
+		Keep int `json:"keep"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<13)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体无法解析")
+		return
+	}
+	if req.Keep < 0 {
+		req.Keep = 0
+	}
+	removed, freed, err := sessions.CleanHandoffs("", req.Keep)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if removed > 0 {
+		s.logf("清理旧交接文档：删除 %d 份（保留最近 %d 份，释放 %d 字节）", removed, req.Keep, freed)
+	}
+	writeJSON(w, map[string]any{"removed": removed, "freedBytes": freed, "keep": req.Keep})
+}
+
+// handleEmbedHandoffs 列出最近的交接文档（小面板「交接」用）。
 func (s *Server) handleEmbedHandoffs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")

@@ -438,6 +438,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/sessions/handoff", s.guard(s.handleSessionsHandoff))
 	mux.HandleFunc("/api/embed/handoffs", s.guard(s.handleEmbedHandoffs))
 	mux.HandleFunc("/api/embed/handoff", s.guard(s.handleEmbedHandoff))
+	mux.HandleFunc("/api/embed/handoff/delete", s.guard(s.handleEmbedHandoffDelete))
+	mux.HandleFunc("/api/embed/handoff/clean", s.guard(s.handleEmbedHandoffClean))
 	mux.HandleFunc("/api/embed/current", s.guard(s.handleEmbedCurrent))
 	mux.HandleFunc("/api/sessions/export", s.guard(s.handleSessionsExport))
 	// 存储清理：盘点与"缓存类"回收，与 /api/sessions/* 分开——
