@@ -7,8 +7,9 @@
 // （~/.wbmux/handoffs/handoff_<id8>_<stamp>.md），只把几行短提示词返回给
 // 界面复制。完整文档由小面板（/embed 的「会话交接」）读取查看。
 //
-// id 为空时自动识别"当前正在进行的对话"（小面板的「交接当前对话」按钮）：
-// 取 WB 会话 jsonl 中最近写入的那个（见 sessions.DetectCurrent）。
+// id 为空时自动识别"当前对话"（小面板的「交接当前对话」按钮）：
+// 取 WB 会话 jsonl 中最近写入的那个（见 sessions.DetectRecent；
+// 不再要求 30 分钟内有写入——切回几小时前的对话时也该能一键交接）。
 package webui
 
 import (
@@ -74,8 +75,9 @@ func (s *Server) handleSessionsHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if id == "" {
-		// 自动识别当前对话：最近 30 分钟内被写入的 WB jsonl。
-		cur, derr := sessions.DetectCurrent(s.dataDirOf, 0)
+		// 自动识别当前对话：最近写入的那份 WB jsonl（不限活跃窗口——
+		// 用户切回几小时前的对话点"交接"也该能用，见 sessions.DetectRecent）。
+		cur, derr := sessions.DetectRecent(s.dataDirOf)
 		if derr != nil {
 			writeErr(w, http.StatusBadRequest, derr.Error())
 			return
@@ -100,12 +102,15 @@ func (s *Server) handleSessionsHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleEmbedCurrent 返回自动识别到的"当前对话"（小面板显示与一键交接用）。
+//
+// 识别口径是"最近写入的会话"而不是"30 分钟内正在聊的会话"：面板要的是
+// 一张能交接的卡，不是活跃度探针。active/ageSec 如实告诉前端它有多新。
 func (s *Server) handleEmbedCurrent(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
 		return
 	}
-	cur, err := sessions.DetectCurrent(s.dataDirOf, 0)
+	cur, err := sessions.DetectRecent(s.dataDirOf)
 	if err != nil {
 		writeJSON(w, map[string]any{"detected": false, "reason": err.Error()})
 		return
@@ -133,6 +138,8 @@ func (s *Server) handleEmbedCurrent(w http.ResponseWriter, r *http.Request) {
 		"id":        cur.ID,
 		"vendor":    cur.Vendor,
 		"mtimeMs":   cur.MTimeMs,
+		"active":    cur.Active,
+		"ageSec":    cur.AgeSec,
 		"title":     sess.Title,
 		"project":   sess.ProjectRaw,
 		"sizeBytes": sess.SizeBytes,

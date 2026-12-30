@@ -192,6 +192,23 @@ func TestDetectCurrent(t *testing.T) {
 	if _, err := DetectCurrent(func(Vendor) string { return root }, 0); err == nil {
 		t.Fatal("超过活跃窗口该报错")
 	}
+
+	// DetectRecent 不设窗口：2 小时前的会话照样返回，只是标记为不活跃。
+	// 面板的「当前对话」卡片靠它——用户切回几小时前的对话阅读时，
+	// 不能显示"未检测到"（2026-12-30 用户报）。
+	rec, err := DetectRecent(func(Vendor) string { return root })
+	if err != nil {
+		t.Fatalf("DetectRecent 不该因超窗报错: %v", err)
+	}
+	if rec.ID != "new-session" {
+		t.Fatalf("DetectRecent 该取最近写入的 new-session，实际 %+v", rec)
+	}
+	if rec.Active {
+		t.Fatalf("2 小时前写入不该算 Active: %+v", rec)
+	}
+	if rec.AgeSec < 3600 || rec.AgeSec > 3*3600 {
+		t.Fatalf("AgeSec 该约 7200 秒，实际 %d", rec.AgeSec)
+	}
 }
 
 func TestHandoffExtractDocumentAndSave(t *testing.T) {

@@ -698,25 +698,28 @@ func ReadHandoff(dir, file string) (string, error) {
 // CurrentSessionWithin 是"当前对话"的活跃窗口：jsonl 最后写入在这么久以内才算。
 const CurrentSessionWithin = 30 * time.Minute
 
-// CurrentSession 是自动识别出来的"当前正在进行的对话"。
+// CurrentSession 是自动识别出来的"当前对话 / 最近对话"。
 type CurrentSession struct {
 	ID      string `json:"id"`
 	Vendor  Vendor `json:"vendor"`
 	MTimeMs int64  `json:"mtimeMs"`
+	// AgeSec 距最后一次写入的秒数（≥0）。
+	AgeSec int64 `json:"ageSec"`
+	// Active 为 true 表示最后一次写入还在活跃窗口（CurrentSessionWithin）内。
+	Active bool `json:"active"`
 }
 
-// DetectCurrent 从 WB 会话正文的修改时间里识别"当前正在进行的对话"。
+// DetectRecent 返回最近写入的 WorkBuddy 会话正文，不设时间窗口。
 //
-// WorkBuddy 没有把"当前打开的会话 id"写到一个稳定可读的地方（startup-route
-// 只在启动时写一次），但正在对话的那个会话，它的 projects/<slug>/<id>.jsonl
-// 每一轮都在被追加写入——所以取 mtime 最新的那个，且最近 30 分钟内写过。
-// 2026-12-30 实测：正在对话的 d769da65 mtime 是 0 秒前，其余会话都在 20 小时前。
+// 为什么不再只看 30 分钟：WorkBuddy 没有把"当前打开的会话 id"写到任何稳定
+// 可读的地方（renderer 的 sessionStorage 那条是短暂写一下就删的，React 路由
+// 只有 "/"，侧栏选中态也没有 DOM 标记），所以只能从 projects/<slug>/<id>.jsonl
+// 的 mtime 推。用户切回几小时前的对话阅读时，30 分钟硬窗口会把"当前对话"
+// 判成"未检测到"（2026-12-30 用户报），面板上的「交接当前对话」直接变灰。
 //
-// within <= 0 时用默认窗口 CurrentSessionWithin。
-func DetectCurrent(dataDirOf func(Vendor) string, within time.Duration) (*CurrentSession, error) {
-	if within <= 0 {
-		within = CurrentSessionWithin
-	}
+// 现在永远返回最近写入的那条，再用 Active 标出它是否还在活跃窗口里；
+// 面板按"X 前写入"如实显示，按钮始终可点。
+func DetectRecent(dataDirOf func(Vendor) string) (*CurrentSession, error) {
 	var best CurrentSession
 	for _, v := range []Vendor{VendorWBCN, VendorWBIntl} {
 		dir := ""
@@ -738,10 +741,35 @@ func DetectCurrent(dataDirOf func(Vendor) string, within time.Duration) (*Curren
 		return nil, fmt.Errorf("没有找到任何 WorkBuddy 会话正文")
 	}
 	age := time.Since(time.UnixMilli(best.MTimeMs))
+	if age < 0 {
+		age = 0
+	}
+	best.AgeSec = int64(age / time.Second)
+	best.Active = age <= CurrentSessionWithin
+	return &best, nil
+}
+
+// DetectCurrent 从 WB 会话正文的修改时间里识别"当前正在进行的对话"。
+//
+// 只认最近 CurrentSessionWithin 内写入过的会话；超窗报错（"正在聊"的语义）。
+// 面板的「当前对话」卡片改用 DetectRecent——它要显示的是"最近对话"，
+// 哪怕最后一次写入在几小时前。
+//
+// within <= 0 时用默认窗口 CurrentSessionWithin。
+func DetectCurrent(dataDirOf func(Vendor) string, within time.Duration) (*CurrentSession, error) {
+	if within <= 0 {
+		within = CurrentSessionWithin
+	}
+	best, err := DetectRecent(dataDirOf)
+	if err != nil {
+		return nil, err
+	}
+	age := time.Since(time.UnixMilli(best.MTimeMs))
 	if age > within {
 		return nil, fmt.Errorf("没有检测到正在进行的对话（最近一次会话写入在 %d 分钟前）", int(age.Minutes()))
 	}
-	return &best, nil
+	best.Active = true
+	return best, nil
 }
 
 func handoffTime(ms int64) string {
