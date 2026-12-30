@@ -763,7 +763,7 @@
       ipt.value = addr;
     }
     if (chkFailover) {
-      chkFailover.checked = s.failoverSwitchActive !== false;
+      chkFailover.checked = !!s.failoverSwitchActive;
     }
     if (badge) {
       if (addr) {

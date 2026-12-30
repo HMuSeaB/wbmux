@@ -133,10 +133,9 @@ type Config struct {
 
 	// FailoverSwitchActive 控制多国际账号在 429/402 故障转移时是否自动切换主账号。
 	//
-	// nil（未设置）按开启处理：恢复原有行为——换到健康备用账号重发，并把新账号
-	// 写盘为 active 主账号（A 模式）。
-	// 显式设为 false 时只对本次请求换号并在内存记冷却，不改 vault 的 active
-	// 主账号、不写盘（B 模式）。
+	// nil（未设置）或 false 时只对本次请求换号并在内存记冷却，不改 vault 的 active
+	// 主账号、不写盘（B 模式，默认）。
+	// 显式设为 true 时换到健康备用账号重发后，把新账号写盘为 active 主账号（A 模式）。
 	FailoverSwitchActive *bool `json:"failoverSwitchActive,omitempty"`
 }
 
@@ -451,9 +450,9 @@ func writeConfigLocked(dir string, raw []byte) error {
 	return nil
 }
 
-// FailoverSwitchActiveOn 返回故障转移时是否自动切换主账号（默认开启）。
+// FailoverSwitchActiveOn 返回故障转移时是否自动切换主账号（默认关闭 = 仅本次请求换号）。
 func FailoverSwitchActiveOn(c Config) bool {
-	return c.FailoverSwitchActive == nil || *c.FailoverSwitchActive
+	return c.FailoverSwitchActive != nil && *c.FailoverSwitchActive
 }
 
 // DisableAutoUpdateOn 报告"是否要禁止客户端自动更新"。

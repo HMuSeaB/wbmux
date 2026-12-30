@@ -124,7 +124,7 @@ Content-Type: application/json
 - 实测原生请求体在长上下文下可达 530–605 KB。
 - 错误处理约定（`internal/webui/openai_pipeline.go`）：
   - `401` → 同一账号刷新 token 后重试一次；
-  - `429 / 402`（非 14003 算力繁忙）→ 多国际账号故障转移：默认切换并激活下一个健康备用账号（A 模式）；`config.json` 里设 `"failoverSwitchActive": false` 时只对本次请求换号、不改 active 主账号（B 模式）；
+  - `429 / 402`（非 14003 算力繁忙）→ 多国际账号故障转移：默认只对本次请求换号、不改 active 主账号（B 模式）；`config.json` 里设 `"failoverSwitchActive": true` 时同时切换并激活下一个健康备用账号（A 模式）；
   - `14003 Model Busy` / 其它 429 → 不回传换号，原样回传上游错误；
   - `413` 且正文超大 → 自适应瘦身重发；
   - 传输层异常（`EOF`、`connection reset` 等）→ 不自动重发（可能已计费），直接回 502。

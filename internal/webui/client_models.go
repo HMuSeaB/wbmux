@@ -405,7 +405,7 @@ func (s *Server) syncInto() (int, string, error) {
 		parts += "；国际侧来源暂时不可用，只保留仍勾选的旧条目：" + intlErr
 	}
 	if len(rateLimitedWarn) > 0 {
-		switchNote := "系统不会自动换号"
+		switchNote := "系统会在 429/402 时仅对本次请求自动换号，不改主账号"
 		if config.FailoverSwitchActiveOn(cfg) {
 			switchNote = "系统会在 429/402 时自动换号并切换主账号（可在设置里关闭自动切换主账号，改为仅本次请求换号）"
 		}

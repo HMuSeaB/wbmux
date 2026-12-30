@@ -247,20 +247,20 @@ func (p *chatPipeline) retryAfterAuthFailure(resp *http.Response) (retried *http
 }
 
 // failoverSwitchActive 读取配置：故障转移成功后是否切换并写盘 active 主账号。
-// 默认开启（A 模式）；显式设为 false 时只对本次请求换号（B 模式）。
+// 默认关闭（B 模式，仅本次请求换号）；显式设为 true 时切主账号（A 模式）。
 func (p *chatPipeline) failoverSwitchActive() bool {
 	cfg, err := config.Load()
 	if err != nil {
-		return true
+		return false
 	}
 	return config.FailoverSwitchActiveOn(cfg)
 }
 
 // tryFailover 在遭遇 429/402 且非算力繁忙时触发多国际账号故障转移。
 //
-// A 模式（默认）：FailoverToNext 会把新账号激活为主账号并写盘；
-// B 模式（failoverSwitchActive=false）：FailoverToNextRequestOnly 只对本次
-// 请求换号并在内存记冷却，不改 vault 的 active 主账号。
+// B 模式（默认）：FailoverToNextRequestOnly 只对本次请求换号并在内存记冷却，
+// 不改 vault 的 active 主账号；
+// A 模式（failoverSwitchActive=true）：FailoverToNext 会把新账号激活为主账号并写盘。
 // 单账号、国内后端、账号路由（wbmux-acct-）与自备提供方都不触发。
 func (p *chatPipeline) tryFailover(resp *http.Response, body []byte) bool {
 	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusPaymentRequired {

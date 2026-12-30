@@ -772,7 +772,7 @@ type SettingsView struct {
 	ProxyDescribe     string   `json:"proxyDescribe"`
 	DetectedProxyAddr string   `json:"detectedProxyAddr"`
 	// FailoverSwitchActive 为真：429/402 故障转移时自动切换并写盘 active 主账号（A 模式）；
-	// 为假：只对本次请求换号，不改主账号（B 模式）。默认 true。
+	// 为假（默认）：只对本次请求换号，不改主账号（B 模式）。
 	FailoverSwitchActive bool `json:"failoverSwitchActive"`
 }
 

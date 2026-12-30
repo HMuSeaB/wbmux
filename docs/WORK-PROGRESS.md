@@ -28,7 +28,7 @@
 | 5.13.2 适配与更新锁 | `33ef0ea`、`06a8508`、`1ae494e`、`1495d11`、`18d9987`（v1.26.0 / v1.26.1） | 版本化安装布局（launcher + `versions\<ver>\WorkBuddy-app.exe`）；隔离 5.13+ 更新缓存与高版本目录；隔离后补写 healthy `activation.record`；优先按 activation-record 选版本；README 记录 5.13 兼容边界 |
 | 5.14.1 调研与回退 | `docs/WORKBUDDY-UPDATE-TRACKING.md` §8–§9 | 5.14.1 剥离调试端口；`wb-cdp-unlock.py` 同长度改 asar 但触发 Electron 内嵌哈希校验失败，已还原；回退 5.13.2（一次性 `wrapup-513.ps1` 已归档） |
 | 巡检与发布 | `c39d3e4`、`b8f6e29`（v1.26.2 / PR #35）、`a2ff06b`（v1.27.0） | 成长任务自动化 Buddy_APP_Click；doctor 单壳切换与 Linux 软链解析；启动性能、存储清理 UX、版本公告 |
-| 12-30 会话清理/交接/故障转移 | `78c511c`、`8c537c5`、`159820b` | 会话体量画像（上下文/媒体/超大文件）与自动勾选；`/api/sessions/clean/pick` 预演+备份+回收站+删库行；5.13+ 无 better-sqlite3 时回退 `node:sqlite`；交接文档落盘 + 小面板当前对话识别 + 同会话去重；恢复 429/402 故障转移（B 仅本次请求，A 默认切主账号，设置页开关），补测试与文案 |
+| 12-30 会话清理/交接/故障转移 | `78c511c`、`8c537c5`、`159820b` | 会话体量画像（上下文/媒体/超大文件）与自动勾选；`/api/sessions/clean/pick` 预演+备份+回收站+删库行；5.13+ 无 better-sqlite3 时回退 `node:sqlite`；交接文档落盘 + 小面板当前对话识别 + 同会话去重；恢复 429/402 故障转移（默认 B 仅本次请求，可选 A 切主账号，设置页开关），补测试与文案 |
 
 ## 项目会话索引（19 个）
 
@@ -57,6 +57,6 @@
 ## 待办 / 备注
 
 - 本地 3 个提交待用户查验后 push。
-- 故障转移默认 A（换号并切主账号），可在设置页取消勾选或 `config.json` 设 `"failoverSwitchActive": false` 切到 B。
+- 故障转移默认 B（仅本次请求换号、不改主账号），可在设置页勾选或 `config.json` 设 `"failoverSwitchActive": true` 切到 A（同时切主账号）。
 - `wbmux gui` 从 WorkBuddy 的 Bash 环境启动时会继承 `ELECTRON_RUN_AS_NODE=1` / `NODE_OPTIONS` 沙箱 shim，导致会话中心调用 `WorkBuddy-app.exe` 的 `node:sqlite` 子进程 exit 5（数据库读取失败）；从干净的 PowerShell 环境启动（清掉这两个变量）后会话扫描恢复为 332 条 / 0 警告。
 - 5.14+ 暂不适配：CDP 解锁会撞 Electron 内嵌 asar 哈希校验；继续停留在 5.13.2。

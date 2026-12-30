@@ -76,10 +76,9 @@ func activeAccountID(t *testing.T, p *variant.Probe) string {
 	return acc.ID
 }
 
-// B 模式：只对本次请求换号，不修改 active 主账号。
+// B 模式（默认）：只对本次请求换号，不修改 active 主账号。
 func TestFailoverRequestOnlyKeepsActiveAccount(t *testing.T) {
-	off := false
-	srv, p, seen := setupFailoverPool(t, &off)
+	srv, p, seen := setupFailoverPool(t, nil)
 
 	rec := chatViaHandler(t, srv, "deepseek-v4.1-flash")
 	if rec.Code != http.StatusOK {
@@ -97,9 +96,10 @@ func TestFailoverRequestOnlyKeepsActiveAccount(t *testing.T) {
 	}
 }
 
-// A 模式（默认）：换号成功后把备用账号激活为 active 主账号。
-func TestFailoverSwitchActiveRestoresDefault(t *testing.T) {
-	srv, p, seen := setupFailoverPool(t, nil)
+// A 模式（显式开启）：换号成功后把备用账号激活为 active 主账号。
+func TestFailoverSwitchActiveOptIn(t *testing.T) {
+	on := true
+	srv, p, seen := setupFailoverPool(t, &on)
 
 	rec := chatViaHandler(t, srv, "deepseek-v4.1-flash")
 	if rec.Code != http.StatusOK {
@@ -182,24 +182,24 @@ func TestFailoverSingleAccountStaysDirect(t *testing.T) {
 func TestFailoverSwitchToggleAPI(t *testing.T) {
 	env := newTestEnv(t, Options{})
 
-	if cfg, err := config.Load(); err != nil || !config.FailoverSwitchActiveOn(cfg) {
-		t.Fatalf("默认应开启自动切换主账号：cfg=%+v err=%v", cfg, err)
+	if cfg, err := config.Load(); err != nil || config.FailoverSwitchActiveOn(cfg) {
+		t.Fatalf("默认应为 B 模式（不自动切换主账号）：cfg=%+v err=%v", cfg, err)
 	}
-	res := env.do(t, http.MethodPost, "/api/failover-switch-toggle", `{"enabled":false}`, true)
-	if res.code != http.StatusOK {
-		t.Fatalf("关闭开关应 200，得到 %d: %s", res.code, res.body)
-	}
-	cfg, err := config.Load()
-	if err != nil || cfg.FailoverSwitchActive == nil || *cfg.FailoverSwitchActive {
-		t.Fatalf("关闭后配置应为 false：%+v err=%v", cfg.FailoverSwitchActive, err)
-	}
-	res = env.do(t, http.MethodPost, "/api/failover-switch-toggle", `{"enabled":true}`, true)
+	res := env.do(t, http.MethodPost, "/api/failover-switch-toggle", `{"enabled":true}`, true)
 	if res.code != http.StatusOK {
 		t.Fatalf("开启开关应 200，得到 %d: %s", res.code, res.body)
 	}
-	cfg, err = config.Load()
+	cfg, err := config.Load()
 	if err != nil || cfg.FailoverSwitchActive == nil || !*cfg.FailoverSwitchActive {
 		t.Fatalf("开启后配置应为 true：%+v err=%v", cfg.FailoverSwitchActive, err)
+	}
+	res = env.do(t, http.MethodPost, "/api/failover-switch-toggle", `{"enabled":false}`, true)
+	if res.code != http.StatusOK {
+		t.Fatalf("关闭开关应 200，得到 %d: %s", res.code, res.body)
+	}
+	cfg, err = config.Load()
+	if err != nil || cfg.FailoverSwitchActive == nil || *cfg.FailoverSwitchActive {
+		t.Fatalf("关闭后配置应为 false：%+v err=%v", cfg.FailoverSwitchActive, err)
 	}
 	if res := env.do(t, http.MethodPost, "/api/failover-switch-toggle", `{}`, true); res.code != http.StatusBadRequest {
 		t.Fatalf("缺少 enabled 应 400，得到 %d", res.code)
