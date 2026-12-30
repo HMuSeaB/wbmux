@@ -341,31 +341,17 @@
     margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
 
-  /* ---- 「更多」折叠区：渐进式披露 ----
-     面板是 400×600 的浮层，不是页面：默认只留主指标、当前对话与那一个主按钮，
-     额度/用量/操作/清理/端点全部收进来（design-vault 降噪手册：低频动作与详情
-     不进首屏）。组内不再套灰底卡片，用分隔线分节，避免"卡片里的卡片"。 */
-  .more {
+  /* ---- 横向 tab：把下面八块东西按用途分四页 ----
+     没有「更多」折叠了：四段药丸条直接放在主区（额度 / 用量 / 操作 / 会话），
+     点哪个看哪个。一次只看一页，不用往下拉一条 2000px 的长卷。选中态是深色
+     轨道里的浅陶土橙药丸——真正的实心 accent 只留给「交接当前对话」那一个按钮。 */
+  .tabbox {
     background: var(--card); border: 1px solid var(--border);
-    border-radius: 10px; margin-bottom: 10px; overflow: hidden;
+    border-radius: 10px; padding: 8px 12px 4px; margin-bottom: 10px;
   }
-  .more > summary {
-    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px;
-    padding: 9px 12px; font-size: 11px; color: var(--ink-2);
-    font-weight: 600; letter-spacing: .5px;
-  }
-  .more > summary::-webkit-details-marker { display: none; }
-  .more > summary::after { content: "▾"; margin-left: auto; color: var(--ink-3); font-size: 9px; }
-  .more[open] > summary::after { content: "▴"; }
-  .more-body { border-top: 1px solid var(--border); padding: 0 12px 2px; }
-
-  /* ---- 「更多」里面的横向 tab ----
-     下面有八块东西，一字排下来是一条 2000px 的长卷，没人看。按用途分成
-     四页（额度 / 用量 / 操作 / 会话），一次只看一页。选中态是深色轨道里的
-     一颗浅陶土橙药丸——真正的实心 accent 只留给「交接当前对话」那一个按钮。 */
   .tabs {
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px;
-    background: var(--card-2); border-radius: 9px; padding: 2px; margin: 8px 0 2px;
+    background: var(--card-2); border-radius: 9px; padding: 2px; margin: 0 0 2px;
   }
   .tabs .tab {
     padding: 5px 2px; font-size: 11.5px; line-height: 1.3; color: var(--ink-2);
@@ -376,7 +362,7 @@
   .tabs .tab.is-on { background: var(--brand-dim); color: var(--brand); font-weight: 650; }
   .tab-panel { padding: 2px 0; }
   .tab-panel[hidden] { display: none; }
-  .tab-panel .card { background: transparent; border: none; border-radius: 0; margin: 0; padding: 10px 0 4px; }
+  .tab-panel .card { background: transparent; border: none; border-radius: 0; margin: 0; padding: 8px 0 4px; }
   .tab-panel .card + .card { border-top: 1px solid var(--border); }
   .tab-panel .card-title { margin-bottom: 7px; }
   .tab-panel .spark { margin: 0; }
@@ -438,14 +424,10 @@
   <button class="handoff-btn" id="handoff-cur-btn">交接当前对话并复制提示词</button>
 </div>
 
-<!-- 其余全部收进「更多」（默认收起）：低频动作与详情不进首屏，
-     打开面板不滚动就能看完主指标 + 当前对话。展开后是横向 tab，
-     一次只看一组，不再把八块内容一字排到 2000px 长。 -->
-<details class="more" id="more-card">
-  <summary>更多</summary>
-  <div class="more-body">
-
-    <div class="tabs" role="tablist" aria-label="更多">
+<!-- 主区底部的四段横向 tab：额度 / 用量 / 操作 / 会话。
+     下面八块内容按用途分到四页里，点哪个看哪个，不再套一层「更多」折叠。 -->
+<div class="tabbox">
+    <div class="tabs" role="tablist" aria-label="面板分类">
       <button type="button" class="tab is-on" role="tab" data-tab="quota" aria-selected="true">额度</button>
       <button type="button" class="tab" role="tab" data-tab="usage" aria-selected="false">用量</button>
       <button type="button" class="tab" role="tab" data-tab="actions" aria-selected="false">操作</button>
@@ -547,10 +529,7 @@
       </div>
     </div>
 
-  </div>
-</details>
-
-<div class="foot">本机回环免密调用 · 完整功能请打开完整面板</div>
+</div>
 
 <div class="foot">本机回环免密调用 · 完整功能请打开完整面板</div>
 
@@ -1503,7 +1482,7 @@
   document.getElementById("handoff-cur-btn").addEventListener("click", handoffCurrent);
   document.getElementById("pc-preview-btn").addEventListener("click", pcPreview);
 
-  // 「更多」里的横向 tab：下面八块东西按用途分四页（额度 / 用量 / 操作 / 会话）。
+  // 主区的横向 tab：下面八块东西按用途分四页（额度 / 用量 / 操作 / 会话）。
   // 项目清理以前是 details 的 toggle 触发加载，现在跟「会话」页走。
   var tabBtns = document.querySelectorAll(".tabs .tab");
   var tabPanels = document.querySelectorAll(".tab-panel");
