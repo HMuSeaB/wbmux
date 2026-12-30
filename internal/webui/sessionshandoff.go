@@ -44,6 +44,23 @@ func findSession(idx *sessions.Index, id string, v sessions.Vendor) *sessions.Se
 	return nil
 }
 
+// SetOpenConversation 记录客户端界面当前打开的会话 id。
+//
+// 由注入守护每轮经 CDP 从渲染进程读到后回调进来（见 cmd/wbmux 的
+// inject.RunDaemon 接线）；空串表示读不到（没开对话页或客户端断了）。
+func (s *Server) SetOpenConversation(id string) {
+	s.openConvMu.Lock()
+	s.openConv = id
+	s.openConvMu.Unlock()
+}
+
+// OpenConversation 返回最近一次观测到的"界面正开着的会话"。
+func (s *Server) OpenConversation() string {
+	s.openConvMu.RLock()
+	defer s.openConvMu.RUnlock()
+	return s.openConv
+}
+
 // handleSessionsHandoff 生成一份交接文档并返回短提示词。
 //
 // id 为空时自动识别当前对话（小面板一键交接）；显式给 id 时按该会话生成。
@@ -75,18 +92,33 @@ func (s *Server) handleSessionsHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if id == "" {
-		// 自动识别当前对话：最近写入的那份 WB jsonl（不限活跃窗口——
-		// 用户切回几小时前的对话点"交接"也该能用，见 sessions.DetectRecent）。
-		cur, derr := sessions.DetectRecent(s.dataDirOf)
-		if derr != nil {
-			writeErr(w, http.StatusBadRequest, derr.Error())
-			return
-		}
-		id = cur.ID
-		// 缓存里可能还没有这个会话（刚新建的）→ 强制重扫一次。
-		if findSession(idx, cur.ID, cur.Vendor) == nil {
+		// 自动识别当前对话：优先用界面正开着的那个会话（注入守护经 CDP
+		// 读到的，见 OpenConversation）；读不到再退回最近写入的那份 WB
+		// jsonl（不限活跃窗口——用户切回几小时前的对话点"交接"也该能用，
+		// 见 sessions.DetectRecent）。
+		id = s.OpenConversation()
+		if id != "" && findSession(idx, id, "") == nil {
+			// 缓存里可能还没有这个会话（刚新建的）→ 强制重扫一次。
 			if idx2, err2 := s.scanSessions(days, keep, true); err2 == nil {
 				idx = idx2
+			}
+			if findSession(idx, id, "") == nil {
+				// 界面开的会话还没进索引（刚建、尚未落库）：退回最近写入的那个。
+				id = ""
+			}
+		}
+		if id == "" {
+			cur, derr := sessions.DetectRecent(s.dataDirOf)
+			if derr != nil {
+				writeErr(w, http.StatusBadRequest, derr.Error())
+				return
+			}
+			id = cur.ID
+			// 缓存里可能还没有这个会话（刚新建的）→ 强制重扫一次。
+			if findSession(idx, cur.ID, cur.Vendor) == nil {
+				if idx2, err2 := s.scanSessions(days, keep, true); err2 == nil {
+					idx = idx2
+				}
 			}
 		}
 	}
@@ -103,16 +135,16 @@ func (s *Server) handleSessionsHandoff(w http.ResponseWriter, r *http.Request) {
 
 // handleEmbedCurrent 返回自动识别到的"当前对话"（小面板显示与一键交接用）。
 //
-// 识别口径是"最近写入的会话"而不是"30 分钟内正在聊的会话"：面板要的是
-// 一张能交接的卡，不是活跃度探针。active/ageSec 如实告诉前端它有多新。
+// 来源两层：
+//  1. 界面当前打开的会话（OpenConversation，注入守护经 CDP 读到的
+//     routeConversationId）。只看 jsonl mtime 时，另一个项目里正在跑的
+//     会话会把「当前对话」抢走（2026-12-30 用户报），所以它优先。
+//  2. 读不到（没注入 / 客户端关了 / 刚建的会话还没进索引）时退回最近写入
+//     的会话，不限 30 分钟活跃窗口：面板要的是一张能交接的卡，不是活跃度
+//     探针，active/ageSec 如实告诉前端它有多新。
 func (s *Server) handleEmbedCurrent(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "只接受 GET")
-		return
-	}
-	cur, err := sessions.DetectRecent(s.dataDirOf)
-	if err != nil {
-		writeJSON(w, map[string]any{"detected": false, "reason": err.Error()})
 		return
 	}
 	q := r.URL.Query()
@@ -120,6 +152,41 @@ func (s *Server) handleEmbedCurrent(w http.ResponseWriter, r *http.Request) {
 	idx, err := s.scanSessions(days, keep, false)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// 1) 界面正开着的会话。
+	if openID := s.OpenConversation(); openID != "" {
+		sess := findSession(idx, openID, "")
+		if sess == nil {
+			if idx2, err2 := s.scanSessions(days, keep, true); err2 == nil {
+				idx = idx2
+				sess = findSession(idx, openID, "")
+			}
+		}
+		if sess != nil {
+			writeJSON(w, map[string]any{
+				"detected":  true,
+				"source":    "open",
+				"id":        sess.ID,
+				"vendor":    sess.Vendor,
+				"mtimeMs":   sess.UpdatedMs,
+				"active":    true,
+				"ageSec":    0,
+				"title":     sess.Title,
+				"project":   sess.ProjectRaw,
+				"sizeBytes": sess.SizeBytes,
+				"updatedMs": sess.UpdatedMs,
+				"health":    sess.Health,
+			})
+			return
+		}
+	}
+
+	// 2) 回退：最近写入的会话。
+	cur, err := sessions.DetectRecent(s.dataDirOf)
+	if err != nil {
+		writeJSON(w, map[string]any{"detected": false, "reason": err.Error()})
 		return
 	}
 	sess := findSession(idx, cur.ID, cur.Vendor)
@@ -135,6 +202,7 @@ func (s *Server) handleEmbedCurrent(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{
 		"detected":  true,
+		"source":    "recent",
 		"id":        cur.ID,
 		"vendor":    cur.Vendor,
 		"mtimeMs":   cur.MTimeMs,

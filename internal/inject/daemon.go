@@ -28,20 +28,36 @@ type StatsProvider func() (text, level string)
 //   - wbmux 自己重启换了令牌 → 标记里带着旧 URL，对不上 → 用新地址重注入；
 //   - 面板脚本升级 → 版本号变了 → 自动替换。
 //
+// onOpenConversation 每轮收到"客户端界面当前打开的会话 id"（读不到或断连时为空串）：
+// 面板的「当前对话」靠它区分"眼前这个会话"与"另一项目正在跑的会话"——
+// 只看 jsonl 的 mtime 时，多开的会话会把当前对话抢走（2026-12-30 用户报）。
+//
 // 端口连不上（客户端没带调试参数、或该档位没开）就静默跳过——这是常态，
 // 不该往日志里刷错误。
-func RunDaemon(ctx context.Context, embedURL func() string, stats StatsProvider, onDetach func()) {
+func RunDaemon(ctx context.Context, embedURL func() string, stats StatsProvider, onDetach func(), onOpenConversation func(id string)) {
 	attached := false
 	run := func() {
 		anyConnected := false
+		openConv := ""
 		url := embedURL()
 		// 每轮现查：--remote-debugging-port=0 的会话重启后端口会变，
 		// 缓存端口列表会让守护一直连旧端口。
 		for _, p := range DiscoverPorts() {
-			injected, connected := Sync(p, url, stats)
+			injected, connected, convID := Sync(p, url, stats)
 			_ = injected
 			if connected {
 				anyConnected = true
+				if convID != "" {
+					openConv = convID
+				}
+			}
+		}
+		if onOpenConversation != nil {
+			if anyConnected {
+				onOpenConversation(openConv)
+			} else {
+				// 客户端退出了：上一次读到的会话不该继续冒充"当前打开的对话"。
+				onOpenConversation("")
 			}
 		}
 		// 从"挂着"变成"全断"：客户端重启后丢了调试端口，这是最常见的
@@ -83,25 +99,27 @@ type pushedStats struct {
 // 返回 injected 表示这一轮真的做了注入；connected 表示调试端口连通。
 // 两者分开是因为调用方要判断"客户端还在、但面板掉了"——那时 connected
 // 为 true 而 injected 可能一直 false。
-func Sync(port int, embedURL string, stats StatsProvider) (injected, connected bool) {
+// conversationID 是界面当前打开的会话（读不到为空串）。
+func Sync(port int, embedURL string, stats StatsProvider) (injected, connected bool, conversationID string) {
 	if embedURL == "" {
-		return false, false
+		return false, false, ""
 	}
 	c, err := Dial(port, 2*time.Second)
 	if err != nil {
-		return false, false
+		return false, false, ""
 	}
 	defer c.Close()
 
 	// 端口连上就算 connected，后面无论注入成功与否都不影响这个事实。
 	injected = false
 
-	// 一次 Runtime.evaluate 查完三件事：面板标记、路由钩子、主题样式状态。
-	// 以前每轮 3 秒要发 4 次 evaluate（其中一次内嵌 6KB CSS），在渲染进程
-	// 里反复执行脚本；现在稳态只有这一次轻量探测，样式没变化就不再重写。
+	// 一次 Runtime.evaluate 查完四件事：面板标记、路由钩子、主题样式状态、
+	// 界面当前打开的会话 id。以前每轮 3 秒要发 4 次 evaluate（其中一次内嵌
+	// 6KB CSS），在渲染进程里反复执行脚本；现在稳态只有这一次轻量探测，
+	// 样式没变化就不再重写。
 	st, err := probePanelState(c, 2*time.Second)
 	if err != nil {
-		return false, true
+		return false, true, ""
 	}
 	if st.Tag != TagFor(embedURL) {
 		if ok, err := Inject(c, embedURL, 5*time.Second); err == nil && ok {
@@ -140,7 +158,7 @@ func Sync(port int, embedURL string, stats StatsProvider) (injected, connected b
 			}
 		}
 	}
-	return injected, true
+	return injected, true, st.ConversationID
 }
 
 // panelProbe 是页面当前注入状态的一次快照。
@@ -149,9 +167,19 @@ type panelProbe struct {
 	Hook            bool   `json:"hook"`
 	ThemeHash       string `json:"themeHash"`
 	ThemePositionOK bool   `json:"themePositionOk"`
+	// ConversationID 是界面当前打开的会话 id（读不到为空）。
+	ConversationID string `json:"conversationId"`
 }
 
-// probePanelState 用一次轻量 Runtime.evaluate 取回面板/钩子/主题状态。
+// probePanelState 用一次轻量 Runtime.evaluate 取回面板/钩子/主题状态与当前会话 id。
+//
+// 当前会话 id 的读法：客户端顶栏的会话标题节点 .workbuddy-topbar-title--session
+// 往上走 React fiber，最近的 ConversationRouteHeaderContent / AutomationRouteProvider
+// / EngineConversationTitlebarRuntime 的 props 里带着 routeConversationId /
+// conversationId（2026-12-30 在本机 5.13.2 上实测）。renderer 没有把"当前打开的
+// 会话"写到任何稳定可读的全局或 URL 上（路由只有 "/"，sessionStorage 里那条
+// daemon-recovery 瞬时就删），fiber 是唯一能区分"界面打开的那个"与"最近写入
+// 的那个"的来源。读不到就返回空串，调用方退回 jsonl mtime 推断。
 func probePanelState(c *Client, timeout time.Duration) (panelProbe, error) {
 	expr := `(function () {
   var el = document.getElementById("wbmux-theme");
@@ -166,11 +194,27 @@ func probePanelState(c *Client, timeout time.Duration) (panelProbe, error) {
       }
     }
   }
+  var convId = "";
+  var titleEl = document.querySelector(".workbuddy-topbar-title--session");
+  if (titleEl) {
+    var fk = Object.keys(titleEl).filter(function (k) { return k.indexOf("__reactFiber$") === 0; })[0];
+    var f = fk ? titleEl[fk] : null;
+    for (var i = 0; i < 25 && f; i++, f = f.return) {
+      var pp = f.memoizedProps;
+      if (!pp || typeof pp !== "object") continue;
+      var cid = pp.routeConversationId || (typeof pp.conversationId === "string" ? pp.conversationId : "");
+      if (typeof cid === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(cid)) {
+        convId = cid;
+        break;
+      }
+    }
+  }
   return JSON.stringify({
     tag: window.__wbmuxPanelVersion || "",
     hook: !!(window.__wbmux_route_hook && window.__wbmux_route_kick__),
     themeHash: hash,
-    themePositionOk: posOk
+    themePositionOk: posOk,
+    conversationId: convId
   });
 })()`
 	raw, err := c.EvalString(expr, timeout)

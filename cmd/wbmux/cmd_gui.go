@@ -269,6 +269,11 @@ func cmdGUI(args []string) error {
 			// 提示一次，告诉用户不是坏了，只是要重启一次客户端。
 			tray.NotifyInfo("wbmux 面板掉了",
 				"客户端重启后没有调试端口，胶囊和面板暂时失效。在 wbmux 里点一次「重启客户端」即可恢复。")
+		}, func(id string) {
+			// 界面当前打开的会话（守护经 CDP 从渲染进程读到的）。
+			// 面板的「当前对话」优先用它，避免另一个项目正在跑的会话按
+			// jsonl mtime 把当前对话抢走。
+			srv.SetOpenConversation(id)
 		})
 	}()
 

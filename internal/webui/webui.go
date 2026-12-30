@@ -112,6 +112,13 @@ type Server struct {
 	mu         sync.Mutex
 	lastActive time.Time
 
+	// openConvMu 保护 openConv：客户端界面当前打开的会话 id。
+	// 由注入守护经 CDP 从渲染进程读出来（inject.RunDaemon 的 onOpenConversation
+	// → SetOpenConversation），面板的「当前对话」优先用它，读不到才退回
+	// jsonl mtime 推断。只放内存。
+	openConvMu sync.RWMutex
+	openConv   string
+
 	// cfgMu 串行化本进程内"读设置 → 改字段 → 写设置"这一整段。
 	//
 	// 为什么需要：设置文件是单份 JSON，几个写入口（提供方卡片、签到开关、
