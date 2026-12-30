@@ -357,16 +357,30 @@
   .more > summary::-webkit-details-marker { display: none; }
   .more > summary::after { content: "▾"; margin-left: auto; color: var(--ink-3); font-size: 9px; }
   .more[open] > summary::after { content: "▴"; }
-  .more-hint { font-weight: 500; color: var(--ink-3); font-size: 10.5px; letter-spacing: 0; }
-  .more-body { border-top: 1px solid var(--border); padding: 2px 12px 2px; }
-  .more-body .card, .more-body details.card {
-    background: transparent; border: none; border-radius: 0;
-    border-bottom: 1px solid var(--border); margin: 0; padding: 10px 0;
+  .more-body { border-top: 1px solid var(--border); padding: 0 12px 2px; }
+
+  /* ---- 「更多」里面的横向 tab ----
+     下面有八块东西，一字排下来是一条 2000px 的长卷，没人看。按用途分成
+     四页（额度 / 用量 / 操作 / 会话），一次只看一页。选中态是深色轨道里的
+     一颗浅陶土橙药丸——真正的实心 accent 只留给「交接当前对话」那一个按钮。 */
+  .tabs {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px;
+    background: var(--card-2); border-radius: 9px; padding: 2px; margin: 8px 0 2px;
   }
-  .more-body > :last-child { border-bottom: none; }
-  .more-body .card-title { margin-bottom: 7px; }
-  .more-body .spark { margin: 0; }
-  .more-body .spark-head { margin-bottom: 5px; }
+  .tabs .tab {
+    padding: 5px 2px; font-size: 11.5px; line-height: 1.3; color: var(--ink-2);
+    background: transparent; border: none; border-radius: 7px; text-align: center;
+    letter-spacing: 0; font-weight: 500;
+  }
+  .tabs .tab:hover { color: var(--ink-0); }
+  .tabs .tab.is-on { background: var(--brand-dim); color: var(--brand); font-weight: 650; }
+  .tab-panel { padding: 2px 0; }
+  .tab-panel[hidden] { display: none; }
+  .tab-panel .card { background: transparent; border: none; border-radius: 0; margin: 0; padding: 10px 0 4px; }
+  .tab-panel .card + .card { border-top: 1px solid var(--border); }
+  .tab-panel .card-title { margin-bottom: 7px; }
+  .tab-panel .spark { margin: 0; }
+  .tab-panel .spark-head { margin-bottom: 5px; }
 
 </style>
 </head>
@@ -425,104 +439,118 @@
 </div>
 
 <!-- 其余全部收进「更多」（默认收起）：低频动作与详情不进首屏，
-     打开面板不滚动就能看完主指标 + 当前对话。 -->
+     打开面板不滚动就能看完主指标 + 当前对话。展开后是横向 tab，
+     一次只看一组，不再把八块内容一字排到 2000px 长。 -->
 <details class="more" id="more-card">
-  <summary>更多 <span class="more-hint">额度 · 用量 · 操作 · 清理</span></summary>
+  <summary>更多</summary>
   <div class="more-body">
 
-    <div class="card" id="quota-card" style="display:none">
-      <div class="card-title">额度</div>
-      <div class="quota-model" id="quota-model" style="display:none"></div>
-      <div class="quota-rows" id="quota-rows"></div>
+    <div class="tabs" role="tablist" aria-label="更多">
+      <button type="button" class="tab is-on" role="tab" data-tab="quota" aria-selected="true">额度</button>
+      <button type="button" class="tab" role="tab" data-tab="usage" aria-selected="false">用量</button>
+      <button type="button" class="tab" role="tab" data-tab="actions" aria-selected="false">操作</button>
+      <button type="button" class="tab" role="tab" data-tab="session" aria-selected="false">会话</button>
     </div>
 
-    <div class="card">
-      <div class="card-title">近 30 天</div>
-      <div class="spark-head"><span></span><span class="spark-max" id="spark-max"></span></div>
-      <div class="spark" id="spark"></div>
+    <div class="tab-panel" data-panel="quota">
+      <div class="card" id="quota-card" style="display:none">
+        <div class="quota-model" id="quota-model" style="display:none"></div>
+        <div class="quota-rows" id="quota-rows"></div>
+      </div>
     </div>
 
-    <div class="card">
-      <div class="card-title">客户端</div>
-      <div class="clients">
-        <div class="client-row">
-          <span class="name">国内</span>
-          <span class="pid" id="cn-pid"></span>
-          <span class="st off" id="cn-st">检测中</span>
+    <div class="tab-panel" data-panel="usage" hidden>
+      <div class="card">
+        <div class="card-title">近 30 天</div>
+        <div class="spark-head"><span></span><span class="spark-max" id="spark-max"></span></div>
+        <div class="spark" id="spark"></div>
+      </div>
+      <div class="card">
+        <div class="card-title">最近请求</div>
+        <div class="recent" id="recent-list">
+          <div class="recent-empty">加载中…</div>
         </div>
-        <div class="client-row">
-          <span class="name">国际</span>
-          <span class="pid" id="intl-pid"></span>
-          <span class="st off" id="intl-st">检测中</span>
+      </div>
+    </div>
+
+    <div class="tab-panel" data-panel="actions" hidden>
+      <div class="card">
+        <div class="card-title">客户端</div>
+        <div class="clients">
+          <div class="client-row">
+            <span class="name">国内</span>
+            <span class="pid" id="cn-pid"></span>
+            <span class="st off" id="cn-st">检测中</span>
+          </div>
+          <div class="client-row">
+            <span class="name">国际</span>
+            <span class="pid" id="intl-pid"></span>
+            <span class="st off" id="intl-st">检测中</span>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">操作</div>
+        <div class="actions">
+          <button class="primary" id="btn-inject">
+            注入免费模型
+            <span class="sub">→ 国内端</span>
+          </button>
+          <button id="btn-inject-back">
+            反向注入
+            <span class="sub">→ 国际端</span>
+          </button>
+          <button id="btn-both">
+            智能双开
+            <span class="sub">未开则启动</span>
+          </button>
+          <button id="btn-restart">
+            重启客户端
+            <span class="sub">让注入生效</span>
+          </button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">本机端点</div>
+        <div class="ep-label">OpenAI 兼容 Base URL</div>
+        <div class="endpoint">
+          <code id="ep-openai"></code>
+          <button data-copy="ep-openai">复制</button>
+        </div>
+        <div class="ep-label">免费联网搜索（Anthropic 协议）</div>
+        <div class="endpoint">
+          <code id="ep-search"></code>
+          <button data-copy="ep-search">复制</button>
         </div>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-title">操作</div>
-      <div class="actions">
-        <button class="primary" id="btn-inject">
-          注入免费模型
-          <span class="sub">→ 国内端</span>
-        </button>
-        <button id="btn-inject-back">
-          反向注入
-          <span class="sub">→ 国际端</span>
-        </button>
-        <button id="btn-both">
-          智能双开
-          <span class="sub">未开则启动</span>
-        </button>
-        <button id="btn-restart">
-          重启客户端
-          <span class="sub">让注入生效</span>
-        </button>
+    <div class="tab-panel" data-panel="session" hidden>
+      <div class="card" id="projclean-card">
+        <div class="card-title">项目清理 <span id="pc-count"></span></div>
+        <div class="pc-head">
+          <div class="pc-proj" id="pc-proj">切到本页时识别当前对话所属项目…</div>
+          <div class="pc-stat" id="pc-stat"></div>
+        </div>
+        <div id="pc-list" class="pc-list"><div class="recent-empty">加载中…</div></div>
+        <div class="pc-actions">
+          <button class="handoff-btn" id="pc-preview-btn" disabled>预演清理已选</button>
+        </div>
+        <div id="pc-preview" class="pc-preview" style="display:none"></div>
+      </div>
+
+      <div class="card" id="handoff-card">
+        <div class="card-title">交接文档 <span id="handoff-count"></span></div>
+        <div class="handoff-sep" style="margin:2px 0 4px">最近交接（点一条看内容）</div>
+        <div id="handoff-list"><div class="recent-empty">加载中…</div></div>
+        <pre class="handoff-view" id="handoff-view" style="display:none"></pre>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-title">最近请求</div>
-      <div class="recent" id="recent-list">
-        <div class="recent-empty">加载中…</div>
-      </div>
-    </div>
-
-<details class="card" id="projclean-card">
-  <summary class="card-title">项目清理 <span id="pc-count"></span></summary>
-  <div class="pc-head">
-    <div class="pc-proj" id="pc-proj">展开后识别当前对话所属项目…</div>
-    <div class="pc-stat" id="pc-stat"></div>
-  </div>
-  <div id="pc-list" class="pc-list"><div class="recent-empty">展开后加载…</div></div>
-  <div class="pc-actions">
-    <button class="handoff-btn" id="pc-preview-btn" disabled>预演清理已选</button>
-  </div>
-  <div id="pc-preview" class="pc-preview" style="display:none"></div>
-</details>
-
-<details class="card" id="handoff-card">
-  <summary class="card-title">交接文档 <span id="handoff-count"></span></summary>
-  <div class="handoff-sep" style="margin:2px 0 4px">最近交接（点一条看内容）</div>
-  <div id="handoff-list"><div class="recent-empty">加载中…</div></div>
-  <pre class="handoff-view" id="handoff-view" style="display:none"></pre>
-</details>
-
-<details class="card">
-  <summary class="card-title">本机端点（点击展开复制）</summary>
-  <div class="ep-label">OpenAI 兼容 Base URL</div>
-  <div class="endpoint">
-    <code id="ep-openai"></code>
-    <button data-copy="ep-openai">复制</button>
-  </div>
-  <div class="ep-label">免费联网搜索（Anthropic 协议）</div>
-  <div class="endpoint">
-    <code id="ep-search"></code>
-    <button data-copy="ep-search">复制</button>
   </div>
 </details>
 
-  </div>
-</details>
+<div class="foot">本机回环免密调用 · 完整功能请打开完整面板</div>
 
 <div class="foot">本机回环免密调用 · 完整功能请打开完整面板</div>
 
@@ -669,7 +697,7 @@
       projEl.textContent = "未识别到当前对话所属项目";
       projEl.title = "";
       statEl.textContent = "";
-      cntEl.textContent = "";
+      if (cntEl) cntEl.textContent = "";
       listEl.innerHTML = '<div class="recent-empty">先在 WorkBuddy 里打开一个会话再回来</div>';
       btn.disabled = true;
       btn.textContent = "预演清理已选";
@@ -679,7 +707,7 @@
     projEl.title = pcState.label || pcState.project;
     statEl.textContent = pcState.sessions.length + " 条会话 · " + pcBytes(totalBytes) +
       " · 已选 " + picked.length + " 条（" + pcBytes(pickedBytes) + "）";
-    cntEl.textContent = "（" + pcState.sessions.length + "）";
+    if (cntEl) cntEl.textContent = "（" + pcState.sessions.length + "）";
     listEl.innerHTML = "";
     pcState.sessions.forEach(function (s) {
       var key = pcKey(s);
@@ -1473,10 +1501,24 @@
   });
 
   document.getElementById("handoff-cur-btn").addEventListener("click", handoffCurrent);
-  document.getElementById("projclean-card").addEventListener("toggle", function () {
-    if (this.open) loadProjectClean(false);
-  });
   document.getElementById("pc-preview-btn").addEventListener("click", pcPreview);
+
+  // 「更多」里的横向 tab：下面八块东西按用途分四页（额度 / 用量 / 操作 / 会话）。
+  // 项目清理以前是 details 的 toggle 触发加载，现在跟「会话」页走。
+  var tabBtns = document.querySelectorAll(".tabs .tab");
+  var tabPanels = document.querySelectorAll(".tab-panel");
+  function switchTab(name) {
+    tabBtns.forEach(function (b) {
+      var on = b.getAttribute("data-tab") === name;
+      b.classList.toggle("is-on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    tabPanels.forEach(function (p) { p.hidden = p.getAttribute("data-panel") !== name; });
+    if (name === "session") loadProjectClean(false);
+  }
+  tabBtns.forEach(function (b) {
+    b.addEventListener("click", function () { switchTab(b.getAttribute("data-tab")); });
+  });
 
   document.querySelectorAll("[data-copy]").forEach(function (btn) {
     btn.addEventListener("click", function () {
