@@ -757,9 +757,13 @@
     var badge = document.getElementById("chat-proxy-status-badge");
     var descEl = document.getElementById("chat-proxy-describe");
     var btnFillSys = document.getElementById("btn-fill-sys-proxy");
+    var chkFailover = document.getElementById("chk-failover-switch");
 
     if (ipt && !ipt.matches(":focus")) {
       ipt.value = addr;
+    }
+    if (chkFailover) {
+      chkFailover.checked = s.failoverSwitchActive !== false;
     }
     if (badge) {
       if (addr) {
@@ -826,6 +830,23 @@
   if (btnResetChatProxy) {
     btnResetChatProxy.addEventListener("click", function () {
       saveChatProxy("");
+    });
+  }
+  var chkFailoverSwitch = document.getElementById("chk-failover-switch");
+  if (chkFailoverSwitch) {
+    chkFailoverSwitch.addEventListener("change", function () {
+      var on = !!chkFailoverSwitch.checked;
+      api("/api/failover-switch-toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: on })
+      }).then(function () {
+        toast(on ? "已开启：429/402 故障转移时自动切换主账号" : "已关闭：故障转移仅对本次请求换号，不改主账号", "ok");
+        if (state && state.settings) state.settings.failoverSwitchActive = on;
+      }).catch(function (err) {
+        chkFailoverSwitch.checked = !on;
+        toast("保存故障转移策略失败: " + err, "bad");
+      });
     });
   }
 

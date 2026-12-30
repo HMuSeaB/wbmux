@@ -460,6 +460,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/checkin/accounts/auto", s.guard(s.handleCheckinAccountsAuto))
 	mux.HandleFunc("/api/client-update", s.guard(s.handleClientUpdatePolicy))
 	mux.HandleFunc("/api/chat-proxy-toggle", s.guard(s.handleChatProxyToggle))
+	mux.HandleFunc("/api/failover-switch-toggle", s.guard(s.handleFailoverSwitchToggle))
 	mux.HandleFunc("/api/search/debug", s.guard(s.handleSearchDebug))
 	mux.HandleFunc("/api/workspace", s.guard(s.handleWorkspace))
 	mux.HandleFunc("/api/workspace/plan", s.guard(s.handleWorkspacePlan))
@@ -770,6 +771,9 @@ type SettingsView struct {
 	ChatProxyAddr     string   `json:"chatProxyAddr"`
 	ProxyDescribe     string   `json:"proxyDescribe"`
 	DetectedProxyAddr string   `json:"detectedProxyAddr"`
+	// FailoverSwitchActive 为真：429/402 故障转移时自动切换并写盘 active 主账号（A 模式）；
+	// 为假：只对本次请求换号，不改主账号（B 模式）。默认 true。
+	FailoverSwitchActive bool `json:"failoverSwitchActive"`
 }
 
 // State 是界面首屏所需的全部数据。
@@ -862,13 +866,14 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		CanRun:  map[string]bool{},
 		Quota:   s.quotaSnapshot(),
 		Settings: SettingsView{
-			Path:              cfgPath,
-			HostVariant:       cfg.HostVariant,
-			HostExe:           cfg.HostExe,
-			ProxyChatRequests: config.ProxyChatRequestsOn(cfg),
-			ChatProxyAddr:     cfg.ChatProxyAddr,
-			ProxyDescribe:     netroute.Describe(),
-			DetectedProxyAddr: netroute.DetectedProxy(),
+			Path:                 cfgPath,
+			HostVariant:          cfg.HostVariant,
+			HostExe:              cfg.HostExe,
+			ProxyChatRequests:    config.ProxyChatRequestsOn(cfg),
+			ChatProxyAddr:        cfg.ChatProxyAddr,
+			ProxyDescribe:        netroute.Describe(),
+			DetectedProxyAddr:    netroute.DetectedProxy(),
+			FailoverSwitchActive: config.FailoverSwitchActiveOn(cfg),
 		},
 		SelectedIntlModels: cfg.SelectedIntlModels,
 		SelectedCNModels:   cfg.SelectedCNModels,
@@ -1297,6 +1302,31 @@ func (s *Server) handleCredentialImport(w http.ResponseWriter, r *http.Request) 
 // 国际端成长中心连续活跃打卡与阶梯积分兑换
 // （handleGrowthStreak, handleGrowthRedeem）
 // 已解耦迁移至 growthpage.go。
+
+// handleFailoverSwitchToggle 读写 429/402 故障转移时是否自动切换主账号。
+// 开启 = A 模式（默认，换号并写盘 active）；关闭 = B 模式（仅本次请求换号）。
+func (s *Server) handleFailoverSwitchToggle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&req); err != nil || req.Enabled == nil {
+		writeErr(w, http.StatusBadRequest, "缺少 enabled")
+		return
+	}
+	if err := s.updateConfig(func(c *config.Config) error {
+		c.FailoverSwitchActive = req.Enabled
+		return nil
+	}); err != nil {
+		writeErr(w, http.StatusBadRequest, "保存故障转移设置失败: "+err.Error())
+		return
+	}
+	s.logf("账号故障转移策略已更新：自动切换主账号=%v", *req.Enabled)
+	writeJSON(w, map[string]any{"ok": true, "failoverSwitchActive": *req.Enabled})
+}
 
 // handleChatProxyToggle 处理大模型转发代理策略更新（支持端口设置与开关）。
 func (s *Server) handleChatProxyToggle(w http.ResponseWriter, r *http.Request) {

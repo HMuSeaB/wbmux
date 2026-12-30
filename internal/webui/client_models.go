@@ -405,7 +405,11 @@ func (s *Server) syncInto() (int, string, error) {
 		parts += "；国际侧来源暂时不可用，只保留仍勾选的旧条目：" + intlErr
 	}
 	if len(rateLimitedWarn) > 0 {
-		parts += "；注：" + strings.Join(rateLimitedWarn, "、") + " 刚才曾有上游频控；系统不会自动换号"
+		switchNote := "系统不会自动换号"
+		if config.FailoverSwitchActiveOn(cfg) {
+			switchNote = "系统会在 429/402 时自动换号并切换主账号（可在设置里关闭自动切换主账号，改为仅本次请求换号）"
+		}
+		parts += "；注：" + strings.Join(rateLimitedWarn, "、") + " 刚才曾有上游频控；" + switchNote
 	}
 	if added == 0 && own == 0 && acctCount == 0 && len(selectedSet) == 0 {
 		// 用户确实清空了全部勾选：明确提示。

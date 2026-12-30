@@ -123,10 +123,11 @@ Content-Type: application/json
 - HTTP/1.1 短连接即可；**实测 H1 短连 / H1 长连 / H2 都能 200**。
 - 实测原生请求体在长上下文下可达 530–605 KB。
 - 错误处理约定（`internal/webui/openai_pipeline.go`）：
-  - `401` → 刷新 token 后重试；
-  - `14003 Model Busy` → 退避重试；
-  - `429 / 402` → 多国际账号故障转移；
-  - 传输层瞬断（`EOF`、`connection reset`、`broken pipe` 等）→ 重建连接自动重试（1.23.13 起，退避 0.5s / 1.2s / 2.2s）。
+  - `401` → 同一账号刷新 token 后重试一次；
+  - `429 / 402`（非 14003 算力繁忙）→ 多国际账号故障转移：默认切换并激活下一个健康备用账号（A 模式）；`config.json` 里设 `"failoverSwitchActive": false` 时只对本次请求换号、不改 active 主账号（B 模式）；
+  - `14003 Model Busy` / 其它 429 → 不回传换号，原样回传上游错误；
+  - `413` 且正文超大 → 自适应瘦身重发；
+  - 传输层异常（`EOF`、`connection reset` 等）→ 不自动重发（可能已计费），直接回 502。
 
 > 国际版常见报错 `502 上游请求失败：Post "https://www.workbuddy.ai/v2/chat/completions": EOF` 就是长请求在上游返回响应头前断连，已由传输层重试修复；不是请求格式或域名问题。
 

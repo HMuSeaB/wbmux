@@ -130,6 +130,14 @@ type Config struct {
 	// key 为 "<side>:<accountID>"（例如 "intl:acc_xxx" / "cn:acc_yyy"），
 	// value 为该账号下被勾选的模型 ID 列表。
 	AccountModelSelections map[string][]string `json:"accountModelSelections,omitempty"`
+
+	// FailoverSwitchActive 控制多国际账号在 429/402 故障转移时是否自动切换主账号。
+	//
+	// nil（未设置）按开启处理：恢复原有行为——换到健康备用账号重发，并把新账号
+	// 写盘为 active 主账号（A 模式）。
+	// 显式设为 false 时只对本次请求换号并在内存记冷却，不改 vault 的 active
+	// 主账号、不写盘（B 模式）。
+	FailoverSwitchActive *bool `json:"failoverSwitchActive,omitempty"`
 }
 
 // ProviderIDPrefix 是注入条目 id 里"自备提供方"那一段的前缀。
@@ -441,6 +449,11 @@ func writeConfigLocked(dir string, raw []byte) error {
 	// Windows 上 chmod 只映射只读位，失败也无所谓。
 	_ = os.Chmod(p, 0o600)
 	return nil
+}
+
+// FailoverSwitchActiveOn 返回故障转移时是否自动切换主账号（默认开启）。
+func FailoverSwitchActiveOn(c Config) bool {
+	return c.FailoverSwitchActive == nil || *c.FailoverSwitchActive
 }
 
 // DisableAutoUpdateOn 报告"是否要禁止客户端自动更新"。

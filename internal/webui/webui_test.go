@@ -11,6 +11,7 @@ import (
 
 	"github.com/HMuSeaB/wbmux/internal/clientproc"
 	"github.com/HMuSeaB/wbmux/internal/config"
+	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/variant"
 	"github.com/HMuSeaB/wbmux/internal/variant/varianttest"
 )
@@ -32,6 +33,9 @@ func newTestEnv(t *testing.T, opts Options) *testEnv {
 
 	root := t.TempDir()
 	t.Cleanup(config.SetRoot(root))
+	// 故障转移冷却表是进程级单例，跨用例共享会互相污染。
+	credential.GetDefaultFailoverTracker().ClearCooldownsForTest()
+	t.Cleanup(credential.GetDefaultFailoverTracker().ClearCooldownsForTest)
 	// 禁止客户端更新的物理锁会落在 os.TempDir() 下；测试必须把临时目录
 	// 换到用例自己的目录，否则跑一次 go test 就会清掉本机真的更新缓存。
 	tmp := t.TempDir()

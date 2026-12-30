@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/HMuSeaB/wbmux/internal/config"
 	"github.com/HMuSeaB/wbmux/internal/credential"
 	"github.com/HMuSeaB/wbmux/internal/gatewayaudit"
 	"github.com/HMuSeaB/wbmux/internal/modelradar"
@@ -244,6 +246,105 @@ func (p *chatPipeline) retryAfterAuthFailure(resp *http.Response) (retried *http
 	return retried, err, true
 }
 
+// failoverSwitchActive 读取配置：故障转移成功后是否切换并写盘 active 主账号。
+// 默认开启（A 模式）；显式设为 false 时只对本次请求换号（B 模式）。
+func (p *chatPipeline) failoverSwitchActive() bool {
+	cfg, err := config.Load()
+	if err != nil {
+		return true
+	}
+	return config.FailoverSwitchActiveOn(cfg)
+}
+
+// tryFailover 在遭遇 429/402 且非算力繁忙时触发多国际账号故障转移。
+//
+// A 模式（默认）：FailoverToNext 会把新账号激活为主账号并写盘；
+// B 模式（failoverSwitchActive=false）：FailoverToNextRequestOnly 只对本次
+// 请求换号并在内存记冷却，不改 vault 的 active 主账号。
+// 单账号、国内后端、账号路由（wbmux-acct-）与自备提供方都不触发。
+func (p *chatPipeline) tryFailover(resp *http.Response, body []byte) bool {
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusPaymentRequired {
+		return false
+	}
+	if p.route.Provider != nil || p.route.AccountRoute || p.targetSide() != variant.Intl {
+		return false
+	}
+	// 14003 算力繁忙不是账号额度问题，换号无意义。
+	if strings.Contains(string(body), "14003") || strings.Contains(strings.ToLower(string(body)), "model busy") {
+		return false
+	}
+
+	accs, err := credential.ListAccounts(p.s.probe(), variant.Intl)
+	if err != nil || len(accs) <= 1 {
+		return false
+	}
+	currentFailedID := ""
+	for _, a := range accs {
+		if a.Active {
+			currentFailedID = a.ID
+			break
+		}
+	}
+	if currentFailedID == "" {
+		return false
+	}
+
+	ft := credential.GetDefaultFailoverTracker()
+	switchActive := p.failoverSwitchActive()
+	for attempt := 0; attempt < len(accs)-1 && attempt < 3; attempt++ {
+		var nextAcc *credential.Account
+		var errFailover error
+		if switchActive {
+			nextAcc, errFailover = ft.FailoverToNext(p.s.probe(), variant.Intl, currentFailedID, credential.DefaultCooldownDuration)
+		} else {
+			nextAcc, errFailover = ft.FailoverToNextRequestOnly(p.s.probe(), variant.Intl, currentFailedID, credential.DefaultCooldownDuration)
+		}
+		if errFailover != nil || nextAcc == nil || nextAcc.Token == "" {
+			if errFailover != nil {
+				p.s.note(ProxyLogEntry{Level: "warn", Model: p.route.Model, Text: "账号故障转移未能继续：" + compactError(errFailover.Error())})
+			}
+			break
+		}
+		name := nextAcc.Nickname
+		if name == "" {
+			name = nextAcc.UID
+		}
+		modeNote := "并切换为主账号"
+		if !switchActive {
+			modeNote = "仅本次请求，不改主账号"
+		}
+		p.s.note(ProxyLogEntry{
+			Level: "warn",
+			Model: p.route.Model,
+			Text: fmt.Sprintf("上游 HTTP %d 账号限流/配额不足，自动故障转移至备用账号：%s (%s)，%s 并重发（第 %d 次重试）",
+				resp.StatusCode, name, nextAcc.UID, modeNote, attempt+1),
+		})
+		usage.InvalidateLiveCache(variant.Intl)
+		respRetry, errRetry := p.retryOnce(nextAcc.Token, nextAcc.UID)
+		if errRetry != nil {
+			break
+		}
+		if respRetry.StatusCode == http.StatusOK {
+			p.accName = name
+			p.accID = nextAcc.UID
+			prefix := fmt.Sprintf("故障转移重发成功 (账号: %s)", name)
+			if !switchActive {
+				prefix = fmt.Sprintf("故障转移重发成功 (本次账号: %s，未切换主账号)", name)
+			}
+			p.deliverSuccess(respRetry.Body, true, prefix)
+			return true
+		}
+		if respRetry.StatusCode == http.StatusTooManyRequests || respRetry.StatusCode == http.StatusPaymentRequired {
+			_ = respRetry.Body.Close()
+			currentFailedID = nextAcc.ID
+			continue
+		}
+		_ = respRetry.Body.Close()
+		break
+	}
+	return false
+}
+
 // tryAdaptiveSlimming 在上游明确准入拒载（413）且正文超大时触发自适应兜底瘦身重发。
 // 不在模糊的 5xx 超时上触发，防止上游已受理计费后被重复扣费。
 func (p *chatPipeline) tryAdaptiveSlimming(resp *http.Response) bool {
@@ -318,6 +419,9 @@ func (p *chatPipeline) execute() {
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
 	msg := upstreamMessage(body)
+	if p.tryFailover(resp, body) {
+		return
+	}
 	if !attempted && p.tryAdaptiveSlimming(resp) {
 		return
 	}

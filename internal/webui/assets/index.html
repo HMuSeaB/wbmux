@@ -457,6 +457,13 @@
         <span>当前生效出口：</span>
         <code id="chat-proxy-describe" style="color:var(--ink-1);background:rgba(255,255,255,0.06);padding:2px 6px;border-radius:4px">纯直连</code>
       </div>
+
+      <div style="font-size:11.5px;color:var(--ink-3);display:flex;align-items:center;gap:6px;margin-top:8px">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--ink-2)">
+          <input type="checkbox" id="chk-failover-switch" checked>
+          429/402 故障转移时自动切换主账号（关闭则仅本次请求换号，不改 active 主账号）
+        </label>
+      </div>
     </div>
   </section>
   <section id="acct-route-sec" style="margin-top:24px">

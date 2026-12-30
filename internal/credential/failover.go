@@ -126,11 +126,17 @@ func (ft *FailoverTracker) PickNextHealthyAccount(probe *variant.Probe, side var
 	return nil, fmt.Errorf("全部 %d 个账号配额均已耗尽或限流，最早将于 %s 后恢复", len(list), minRemText)
 }
 
-// FailoverToNext 标记指定账号限流，并自动故障转移切换至下一个健康账号。
-func (ft *FailoverTracker) FailoverToNext(probe *variant.Probe, side variant.ID, failedAccountID string, cooldown time.Duration) (*Account, error) {
+// FailoverToNextRequestOnly 标记指定账号限流并选出下一个健康账号，
+// 但不修改账号库里的 active 主账号（B 模式：仅本次请求换号）。
+func (ft *FailoverTracker) FailoverToNextRequestOnly(probe *variant.Probe, side variant.ID, failedAccountID string, cooldown time.Duration) (*Account, error) {
 	ft.ReportRateLimited(failedAccountID, cooldown)
+	return ft.PickNextHealthyAccount(probe, side, failedAccountID)
+}
 
-	nextAcc, err := ft.PickNextHealthyAccount(probe, side, failedAccountID)
+// FailoverToNext 标记指定账号限流，并自动故障转移切换至下一个健康账号。
+// 会在 vault 中激活新账号并写盘（A 模式）。
+func (ft *FailoverTracker) FailoverToNext(probe *variant.Probe, side variant.ID, failedAccountID string, cooldown time.Duration) (*Account, error) {
+	nextAcc, err := ft.FailoverToNextRequestOnly(probe, side, failedAccountID, cooldown)
 	if err != nil {
 		return nil, err
 	}

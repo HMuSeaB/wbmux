@@ -123,3 +123,34 @@ func TestFailoverTracker_PickNextAndFailover(t *testing.T) {
 		t.Errorf("acc_1 应处于冷却中")
 	}
 }
+
+// B 模式：FailoverToNextRequestOnly 选号并记冷却，但不改 active 主账号。
+func TestFailoverTracker_RequestOnlyKeepsActive(t *testing.T) {
+	restore := config.SetRoot(t.TempDir())
+	defer restore()
+
+	ft := &FailoverTracker{cooldowns: make(map[string]time.Time)}
+	acc1 := Account{ID: "acc_1", UID: "uid_1", Nickname: "账号1", Token: "token_1", Active: true}
+	acc2 := Account{ID: "acc_2", UID: "uid_2", Nickname: "账号2", Token: "token_2", Active: false}
+	if _, err := SaveAccount(nil, variant.Intl, acc1, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveAccount(nil, variant.Intl, acc2, false); err != nil {
+		t.Fatal(err)
+	}
+
+	next, err := ft.FailoverToNextRequestOnly(nil, variant.Intl, "acc_1", 10*time.Minute)
+	if err != nil {
+		t.Fatalf("FailoverToNextRequestOnly 失败: %v", err)
+	}
+	if next.ID != "acc_2" {
+		t.Fatalf("应选中 acc_2，实际 %s", next.ID)
+	}
+	active, err := FindActiveAccount(nil, variant.Intl)
+	if err != nil || active == nil || active.ID != "acc_1" {
+		t.Fatalf("B 模式不该改 active 主账号，实际 %+v err=%v", active, err)
+	}
+	if cool, _ := ft.GetCooldown("acc_1"); !cool {
+		t.Fatal("acc_1 应进入冷却")
+	}
+}
