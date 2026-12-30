@@ -225,7 +225,7 @@ curl -s "http://127.0.0.1:<port>/api/update/inspect?dir=D:/4rchive/_wbpkg&t=<tok
 - **提示词补丁已重打**：10:52:58 刷新 `install-manifest.json` 的 `hashesRefreshedAt`。
   `workbuddy-prompt.tpl`（33,562 B）及 `welcomemode/{code,design,work}/prompt.tpl` 均含
   `[OUTPUT SHAPE & ROLE DEFINITION]`，`welcomemode/claw/prompt.tpl` 也含 `WorkBuddy引擎v4.2` 标记。
-- **切换过程（`tools/windows/wrapup-513.ps1`，计划任务 `wbmux-wrapup-513` 已自删）**：
+- **切换过程（原 `tools/windows/wrapup-513.ps1`，一次性脚本，2026-12-30 已归档到 `D:\Tools\_Archive\wbmux-wrapup-513\`；计划任务 `wbmux-wrapup-513` 已自删）**：
   10:59 脚本杀掉 5.14.1 进程树（上个会话两次「任务被中断」即由此触发），把 `versions\5.14.1`
   移到 `D:/4rchive/Backups/WorkBuddy-5.14.1-versiondir`（`versions\` 下现只剩 `5.13.2`），
   带 `WORKBUDDY_REMOTE_DEBUGGING_PORT=9222` + `--user-data-dir=...\.workbuddy\app` +

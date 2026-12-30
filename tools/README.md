@@ -11,6 +11,7 @@ wbmux 自身是零第三方依赖的 Go 程序，这里的脚本不会参与构�
 | 目录 | 脚本 | 解决什么 |
 |---|---|---|
 | `windows/` | `proc_dll_probe.py` | 确认 Win32 API 属于哪个 DLL |
+| `windows/` | `wb-cdp-unlock.py` | 5.14+ 剥离调试开关的定位/解锁分析（默认只读，写入需显式 `--unsafe-asar-only`） |
 | `macos/` | `macos_uuid.py` | 检查 Mach-O 有没有 LC_UUID |
 | `image/` | `png_crop.py` | 纯 Python 裁剪 PNG（不装 Pillow） |
 | `sqlite/` | `immutable_read.py` | 只读查客户端数据库，不碰 `-wal`/`-shm` |
@@ -26,6 +27,14 @@ wbmux 自身是零第三方依赖的 Go 程序，这里的脚本不会参与构�
   导致双击启动时必崩，而 panic 信息正好被写进刚隐藏的控制台，排查了很久。
   仓库里现在有永久的 `TestProcsResolve` 回归，独立跑这个脚本则适合
   在写进代码之前先确认某个 API 在哪。
+
+- **`wb-cdp-unlock.py`** —— WorkBuddy 5.14+ 的 `main/index.js` 会在启动时剥掉
+  `--remote-debugging-port`（`!re.t()&&!l.Q()`），顶栏注入因此找不到 CDP 端口。
+  脚本在 `app.asar` 里做同长度替换（`!re.t()&&!l.Q()` → `!1/*devunlock*/`）并同步
+  asar 头部 integrity 与 `install-manifest.json` 的 sha256，支持 `--dry-run` / `--restore`。
+  默认拒绝写入：单独改 asar 会触发 Electron 内嵌哈希校验失败（FATAL，见
+  `docs/WORKBUDDY-UPDATE-TRACKING.md` §8.3–§8.4）；目前 5.14+ 暂不适配，日常仍用
+  `restart-workbuddy-cdp.ps1` 启动 5.13.2。
 
 - **`macos_uuid.py`** —— macOS 26 的 dyld 要求 LC_UUID，Go 1.22 的链接器
   不写。现象只在 macOS 出现，还长期被构建缓存掩盖。有了它，在 Windows 上
