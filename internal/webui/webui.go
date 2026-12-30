@@ -31,6 +31,7 @@ import (
 	"github.com/HMuSeaB/wbmux/internal/doctor"
 	"github.com/HMuSeaB/wbmux/internal/embedstats"
 	"github.com/HMuSeaB/wbmux/internal/growth"
+	"github.com/HMuSeaB/wbmux/internal/memory"
 	"github.com/HMuSeaB/wbmux/internal/netroute"
 	"github.com/HMuSeaB/wbmux/internal/runner"
 	"github.com/HMuSeaB/wbmux/internal/sessiontelemetry"
@@ -137,6 +138,16 @@ type Server struct {
 
 	// dataSyncMu 保证同一时间只跑一批数据导入同步（手动与定时器不打架）。
 	dataSyncMu sync.Mutex
+
+	// 记忆库：索引状态与后端操作（后端字段是测试接缝，零值/默认走 internal/memory）。
+	memoryIndexMu      sync.Mutex
+	memoryIndexing     bool
+	memoryLastIndex    *memory.IndexResult
+	memoryLastIndexErr string
+	memoryStatsFn      func(*variant.Probe) (*memory.Stats, error)
+	memoryIndexFn      func(*variant.Probe, bool) (*memory.IndexResult, error)
+	memorySearchFn     func(*variant.Probe, memory.SearchQuery) (*memory.SearchResult, error)
+	memoryReadFn       func(*variant.Probe, memory.ReadQuery) ([]memory.Event, error)
 
 	// 账号赠送包逐张到期明细（所有账号额度页用），按 side:accountID 缓存。
 	accountCardsMu    sync.Mutex
@@ -274,6 +285,12 @@ func New(opts Options) (*Server, error) {
 		logFn:      opts.Logf,
 		lastHold:   embedstats.NewLastHold[embedLastStats](),
 	}
+	srv.memoryStatsFn = memory.GetStats
+	srv.memoryIndexFn = func(p *variant.Probe, full bool) (*memory.IndexResult, error) {
+		return memory.Index(p, memory.IndexOptions{Full: full})
+	}
+	srv.memorySearchFn = memory.Search
+	srv.memoryReadFn = memory.Read
 	srv.guardian = telemetry.NewGuardian(
 		p.Home,
 		p.GOOS,
@@ -395,6 +412,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/data/jobs/update", s.guard(s.handleDataJobUpdate))
 	mux.HandleFunc("/api/data/jobs/remove", s.guard(s.handleDataJobRemove))
 	mux.HandleFunc("/api/data/sync", s.guard(s.handleDataSync))
+	// 记忆库：本机会话原始日志 → SQLite+FTS5，界面索引与检索。
+	mux.HandleFunc("/api/memory/stats", s.guard(s.handleMemoryStats))
+	mux.HandleFunc("/api/memory/index", s.guard(s.handleMemoryIndex))
+	mux.HandleFunc("/api/memory/search", s.guard(s.handleMemorySearch))
+	mux.HandleFunc("/api/memory/read", s.guard(s.handleMemoryRead))
 	mux.HandleFunc("/api/providers/import/cc-switch/preview", s.guard(s.handleCCSwitchPreview))
 	mux.HandleFunc("/api/providers/import/cc-switch/apply", s.guard(s.handleCCSwitchApply))
 	mux.HandleFunc("/api/providers/export/cc-switch/preview", s.guard(s.handleCCSwitchExportPreview))

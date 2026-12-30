@@ -265,6 +265,41 @@ RefreshToken 自动刷新并重试一次。取消某账号全部勾选并保存�
 可只读查看模型清单；限免标签不保证下一次请求免费。批量“免费连通性”探针已停用，旧入口返回 403，不会发送测试会话。
 国际内置后端遇到 HTTP 402/429（非 14003 算力繁忙）且账号池有多个账号时，会自动换到下一个健康备用账号重发，并把该账号冷却 15 分钟：默认只对本次请求换号、不改 active 主账号（B 模式）；在设置页「大模型出站代理设置」勾选「429/402 故障转移时自动切换主账号」（或在 `~/.wbmux/config.json` 设 `"failoverSwitchActive": true`）时，换号成功后同时把备用账号切换为 active 主账号（A 模式）。单账号、国内后端、账号路由（`wbmux-acct-`）与自备提供方仍直接回传 402/429。账号删除返回 404 表示指定账号不存在；若返回 500 且 deleted=true，账号已经删除，但设置或桌面模型未完全同步，不要重复删除。
 
+## 记忆库：Agent 长期记忆（会话原始日志 → SQLite+FTS5）
+
+把本机 AI 助手的历史会话原始日志（对话、工具调用与返回结果）原样收进一个
+SQLite 库（`~/.wbmux/memory/memory.db`），写入时不摘要、不建向量库——等 Agent
+真正提问时再按需检索、读取原文（思路来自 Hatchery 的《The Bitter Lesson for
+Agent Memory》）。
+
+```bash
+wbmux memory index              # 扫描并增量索引（--full 清空重建）
+wbmux memory stats              # 会话 / 事件 / 来源 / 最近会话
+wbmux memory search 内存泄漏     # 3 字及以上走 FTS5 trigram，1-2 字退回 LIKE
+wbmux memory read 12 --raw      # 读事件原文（或 --session <id> 读整段）
+wbmux memory query "select count(*) from events"
+wbmux memory mcp                # MCP stdio 服务（给 Agent 用）
+```
+
+- 来源：WorkBuddy 国内/国际（`<数据目录>/projects/**/*.jsonl`）与 Claude Code
+  （`~/.claude/projects/**/*.jsonl`）；只读扫描，不改动任何会话数据。
+- 增量：按文件字节偏移 + 行号记录进度，重复执行是空操作；文件被截断或重写时
+  该文件旧事件作废重来；解析不了的坏 JSON 行跳过并计数。
+- 表：`events`（每条原始 jsonl 一行：`raw` 原文 + 提取出的 `text`）、`events_fts`
+  （FTS5 外部内容表，`trigram` 分词器，中文可按任意 3 字以上子串匹配）、
+  `files`（索引进度）。
+- 运行时：借 WorkBuddy 5.13+ 客户端主程序的 Node 22（`ELECTRON_RUN_AS_NODE=1`
+  → `node:sqlite`，SQLite 3.50，含 FTS5/trigram），不新增 Go 依赖；
+  `WBMUX_NODE_EXE` 可覆盖运行时路径。
+- MCP：`wbmux memory mcp` 暴露 `memory_describe` / `memory_search` /
+  `memory_read` / `memory_query`（只读 SQL：单条 SELECT/WITH + 只读连接，
+  最多 200 行）；MCP 启动时后台跑一次增量索引。
+- 界面：「会话与数据 → 记忆库」——统计、立即索引/重建索引、检索与「查看原文」。
+  接口为 `/api/memory/stats`、`/api/memory/index`、`/api/memory/search`、
+  `/api/memory/read`。
+- 边界：同一时间只允许一个索引任务；CLI 与界面并发写同一库时由 SQLite 的
+  busy 超时（5 秒）兜底。
+
 ## 数据导入：Excel / CSV → SQLite（给 BI 看板供数）
 
 把散在 Excel/CSV 里的数据定时、增量、去重地导进一个 SQLite 文件，Metabase /
@@ -293,10 +328,12 @@ wbmux data run
   `.xls` 与 Parquet 暂不支持（先另存为 xlsx 或导出 CSV）。
 - 写 SQLite 复用客户端自带的 Electron + better-sqlite3（与历史搬运同一机制），
   所以本机需要装着 WorkBuddy 客户端；不装客户端的环境无法写入。
-- 图形界面在「会话与数据 → 数据导入」：填写数据源路径即可新增任务，每张任务卡片
-  可「立即同步」、勾选「参与定时同步」或删除；界面（`wbmux gui`）常驻期间后台
-  每 30 秒检查一次到点任务并自动同步，对应接口为 `/api/data/jobs`、
-  `/api/data/jobs/update`、`/api/data/jobs/remove`、`/api/data/sync`。
+- 图形界面入口已让位给「记忆库」（导航「会话与数据 → 记忆库」），数据导入保留
+  命令行与 `/api/data/*` 接口；界面（`wbmux gui`）常驻期间后台仍每 30 秒检查
+  一次已有任务的到点同步，对应接口为 `/api/data/jobs`、`/api/data/jobs/update`、
+  `/api/data/jobs/remove`、`/api/data/sync`。
+- 注意：5.13+ 的 WorkBuddy 安装不再捆绑 better-sqlite3，数据导入在本机可能
+  找不到运行时而报错；记忆库改用客户端内置的 `node:sqlite`，不受此影响。
 
 ## 已知限制
 

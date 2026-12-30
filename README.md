@@ -117,9 +117,10 @@ graph LR
 * **零运行时依赖**：无 Node.js、Python 或外部动态库依赖，双击即可运行；
 * **全内嵌现代化 WebUI**：前端静态资源通过 Go `embed` 编译进单一可执行文件，极低资源占用。
 
-### 7. 🧹 存储清理与表格数据导入
+### 7. 🧹 存储清理、记忆库与表格数据导入
 * **回收站式清理**：盘点本机缓存、构建产物与会话残留，确认后移入回收站而非直接删除，支持排除规则与自动清理间隔；
-* **Excel / CSV → SQLite 增量导入**：按计划把表格定时增量写入本地 SQLite 表，面板内直接查询与导出。
+* **本地记忆库（Agent 长期记忆）**：把 WorkBuddy（国内/国际）与 Claude Code 的会话原始日志原样收进 SQLite（FTS5 trigram 全文检索），写入不摘要、不建向量库；界面可检索原文，`wbmux memory mcp` 以 MCP 服务暴露 `memory_describe / memory_search / memory_read / memory_query` 给 Agent 按需检索；
+* **Excel / CSV → SQLite 增量导入**：按计划把表格定时增量写入本地 SQLite 表（命令行 `wbmux data` 保留；界面导航位已让给记忆库）。
 
 ### 8. 📅 每日签到与额度看板
 * **国内 / 国际双端签到**：复用已登录凭据完成每日签到，汇总积分与连签天数；

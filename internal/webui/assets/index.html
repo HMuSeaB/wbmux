@@ -42,7 +42,7 @@
         <div class="nav-item" data-page="sessions"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>会话中心</div>
         <div class="nav-item" data-page="workspace"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>工作区</div>
         <div class="nav-item" data-page="storage"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg>存储清理</div>
-        <div class="nav-item" data-page="data"><svg class="ico" aria-hidden="true"><use href="#i-table"/></svg>数据导入</div>
+        <div class="nav-item" data-page="memory"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg>记忆库</div>
       </div>
 
       <div class="nav-group collapsible" data-group="toolbox" data-default-collapsed="1">
@@ -1163,47 +1163,68 @@
   </section>
 </div>
 
-<div data-page="data" hidden>
+<div data-page="memory" hidden>
   <section>
-    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-table"/></svg>数据导入（Excel / CSV → SQLite）</h2>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-layers"/></svg>记忆库（Agent 长期记忆）</h2>
     <p class="sub">
-      把散在 Excel / CSV 里的数据<strong>定时、增量、去重</strong>地导进一个 SQLite 文件，
-      Metabase / Superset 等免费 BI 直接连这个文件做看板——画面和数据分开，看板不会因为数据表乱跟着乱。
+      把本机 AI 助手的历史会话<strong>原始日志</strong>（对话、工具调用与返回结果）原样收进一个 SQLite 库（FTS5 全文检索）。
+      写入时不摘要、不建向量库——等 Agent 真正提问时，再按需检索、读取原文。
       <br>
-      <span class="desc">同步是纯本地确定性逻辑，不调用模型、不消耗积分。重复执行不会重复进库；源表新增列会自动补列并提示。</span>
+      <span class="desc">覆盖 WorkBuddy（国内/国际）与 Claude Code 的本地会话 jsonl；只读扫描，不改动任何会话数据。库文件：<code>~/.wbmux/memory/memory.db</code>。</span>
     </p>
 
     <div class="card" style="margin-top:12px">
       <div class="card-head" style="margin-bottom:0">
-        <span class="card-title">新增导入任务</span>
-        <span class="hint" id="data-note" style="margin:0"></span>
+        <span class="card-title">索引</span>
+        <span class="hint" id="memory-note" style="margin:0"></span>
       </div>
-      <div class="data-form">
-        <input type="text" id="ipt-data-source" class="wide" placeholder="数据源文件：D:\报表\销售.xlsx 或 .csv / .tsv" autocomplete="off" spellcheck="false">
-        <input type="text" id="ipt-data-table" placeholder="目标表名（可选）" autocomplete="off" spellcheck="false">
-        <input type="text" id="ipt-data-sheet" placeholder="工作表名（xlsx 可选）" autocomplete="off" spellcheck="false">
-        <input type="text" id="ipt-data-key" placeholder="去重主键列，逗号分隔（可选）" autocomplete="off" spellcheck="false">
-        <input type="text" id="ipt-data-every" placeholder="自动间隔分钟（0=仅手动）" value="0" autocomplete="off" spellcheck="false">
-        <input type="text" id="ipt-data-db" class="wide" placeholder="SQLite 路径（可选，默认 ~/.wbmux/data/dashboard.db）" autocomplete="off" spellcheck="false">
+      <div class="ov-kpis" style="margin-top:10px;margin-bottom:10px">
+        <div class="ov-kpi ov-kpi--accent">
+          <span class="ov-kpi-label">事件</span>
+          <b class="ov-kpi-value" id="mem-kpi-events">—</b>
+        </div>
+        <div class="ov-kpi">
+          <span class="ov-kpi-label">会话</span>
+          <b class="ov-kpi-value" id="mem-kpi-sessions">—</b>
+        </div>
+        <div class="ov-kpi">
+          <span class="ov-kpi-label">库大小</span>
+          <b class="ov-kpi-value" id="mem-kpi-size">—</b>
+        </div>
+        <div class="ov-kpi">
+          <span class="ov-kpi-label">已索引文件</span>
+          <b class="ov-kpi-value" id="mem-kpi-files">—</b>
+        </div>
       </div>
       <div class="row" style="margin-top:10px">
-        <button class="primary" id="btn-data-add"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-plus"/></svg>新增任务</button>
-        <button class="ghost" id="btn-data-sync-all"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>全部同步</button>
-        <button class="ghost" id="btn-data-refresh"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>刷新</button>
+        <button class="primary" id="btn-memory-index"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>立即索引</button>
+        <button class="ghost" id="btn-memory-reindex" title="清空现有记忆库并从头重建（约半分钟到一分钟）">重建索引</button>
+        <button class="ghost" id="btn-memory-refresh"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-reload"/></svg>刷新</button>
+        <span class="hint" id="memory-status" style="margin:0"></span>
       </div>
+      <div id="memory-summary" class="hint" style="margin-top:10px"></div>
     </div>
 
-    <div id="data-jobs" style="margin-top:14px"></div>
+    <div class="card" style="margin-top:12px">
+      <div class="card-head" style="margin-bottom:0">
+        <span class="card-title">检索</span>
+        <span class="hint" id="memory-search-note" style="margin:0"></span>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <input type="text" id="ipt-memory-q" style="flex:1;min-width:220px" placeholder="关键词或短语：3 字及以上走 FTS trigram，1-2 字退回 LIKE" autocomplete="off" spellcheck="false">
+        <button class="primary" id="btn-memory-search"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-search"/></svg>搜索</button>
+      </div>
+      <div id="memory-hits" style="margin-top:10px"></div>
+    </div>
   </section>
   <section>
-    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-server"/></svg>给 BI 看板用</h2>
+    <h2><svg class="ico-sm" aria-hidden="true"><use href="#i-server"/></svg>给 Agent 用（MCP）</h2>
     <p class="sub">
-      在 Metabase / Superset 里把上面的 SQLite 文件添加为数据源，表名就是目标表名。
-      每行带 <code>_wbmux_row_key</code>（去重主键）与 <code>_wbmux_imported_at</code>（导入时间）；
-      元数据表 <code>_wbmux_dataimports</code> 记录每个任务最近一次同步的时间、行数与结构变化。
+      在 MCP 客户端里把命令配成 <code>wbmux memory mcp</code>，就能把本机全部历史会话当成长期记忆：
+      <code>memory_describe</code> 看库结构与统计、<code>memory_search</code> 全文检索、<code>memory_read</code> 读原文、
+      <code>memory_query</code> 执行只读 SQL（单条 SELECT/WITH，最多 200 行）。
       <br>
-      <span class="desc">写库复用本机客户端的 better-sqlite3 运行时，所以需要本机装有 WorkBuddy 客户端。
-      定时同步在 wbmux 界面常驻期间自动执行；纯命令行用法见 <code>wbmux data help</code>。</span>
+      <span class="desc">每次启动 MCP 会后台跑一次增量索引；不开界面也能用命令行：<code>wbmux memory index / search / stats</code>。</span>
     </p>
   </section>
 </div>
