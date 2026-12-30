@@ -770,6 +770,8 @@ function renderCleanPlan(v) {
     }
   }
 
+  out.push("<label style='display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--warn)'>" +
+           "<input type='checkbox' id='clean-permanent'> 永久删除（不进回收站，删了无法恢复）</label>");
   out.push("<div class='row'>");
   if (n) {
     out.push("<button class='danger' id='clean-go'>确认移入回收站</button>");
@@ -804,18 +806,24 @@ function loadCleanPlan() {
 
 function doClean(btn) {
   var note = document.getElementById("clean-note");
+  var permEl = document.getElementById("clean-permanent");
+  var perm = !!(permEl && permEl.checked);
+  if (perm) {
+    if (!confirm("已勾选「永久删除」：文件不进回收站，删了无法恢复！\n\n继续？") ||
+        !confirm("再次确认：以上文件将被永久删除且无法恢复。\n\n确定继续？")) return;
+  }
   btn.disabled = true;
-  if (note) note.textContent = "正在移入回收站…";
+  if (note) note.textContent = perm ? "正在永久删除…" : "正在移入回收站…";
   fetchJSON("/api/sessions/clean?t=" + encodeURIComponent(TOKEN) + cleanParams(), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     // 两个字段都要：后端要求 confirm 为真且 dryRun 明确为假。
-    body: JSON.stringify({ confirm: true, dryRun: false })
+    body: JSON.stringify({ confirm: true, dryRun: false, permanent: perm })
   }).then(function (v) {
     var r = v.result || {};
     var bar = document.getElementById("cleanbar");
     var lines = ["<h3>清理完成</h3>"];
-    lines.push("<div class='ok'>已移入回收站 " + (r.moved || 0) + " 个文件，释放 " +
+    lines.push("<div class='ok'>已" + (perm ? "永久删除 " : "移入回收站 ") + (r.moved || 0) + " 个文件，释放 " +
                ((r.freedBytes || 0) / 1048576).toFixed(0) + " MB。</div>");
     if ((r.failed || []).length) {
       lines.push("<div class='bad'>失败 " + r.failed.length + " 个：</div>");
@@ -825,7 +833,8 @@ function doClean(btn) {
       lines.push("<div class='warn'>跳过 " + r.skipped.length + " 个（多为已不存在）：</div>");
       r.skipped.slice(0, 20).forEach(function (f) { lines.push("<div class='list' style='display:block'>" + esc(f) + "</div>"); });
     }
-    lines.push("<div class='hint' style='padding:6px 0 0'>文件在回收站里，需要时可右键还原。</div>");
+    lines.push("<div class='hint' style='padding:6px 0 0'>" +
+               (perm ? "文件已永久删除，无法恢复。" : "文件在回收站里，需要时可右键还原。") + "</div>");
     lines.push("<div class='row'><button id='clean-close'>知道了</button></div>");
     bar.innerHTML = lines.join("");
     document.getElementById("clean-close").onclick = function () { bar.style.display = "none"; };
@@ -904,6 +913,8 @@ function renderPickPlan(v) {
       out.push("<div class='hint' style='padding-left:0'>（只列出前 200 个，实际会清 " + targets.length + " 个）</div>");
     }
   }
+  out.push("<label style='display:flex;align-items:center;gap:6px;margin-top:8px;font-size:12px;color:var(--warn)'>" +
+           "<input type='checkbox' id='pick-permanent'> 永久删除（不进回收站，删了无法恢复）</label>");
   out.push("<div class='row'>");
   if (targets.length) {
     out.push("<button class='danger' id='pick-go'>确认清理 " + targets.length + " 条</button>");
@@ -942,25 +953,33 @@ function loadPickPlan() {
 
 function doPickClean(btn) {
   var note = document.getElementById("pick-note");
+  var permEl = document.getElementById("pick-permanent");
+  var perm = !!(permEl && permEl.checked);
+  if (perm) {
+    if (!confirm("已勾选「永久删除」：正文/产物不进回收站，删了无法恢复！\n\n继续？") ||
+        !confirm("再次确认：以上会话将被永久删除且无法恢复。\n\n确定继续？")) return;
+  }
   btn.disabled = true;
-  if (note) note.textContent = "正在移入回收站并删除会话行…";
+  if (note) note.textContent = perm ? "正在永久删除并删除会话行…" : "正在移入回收站并删除会话行…";
   fetchJSON("/api/sessions/clean/pick?t=" + encodeURIComponent(TOKEN) + cleanParams(), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ picks: pickedRefs(), dryRun: false, confirm: true })
+    body: JSON.stringify({ picks: pickedRefs(), dryRun: false, confirm: true, permanent: perm })
   }).then(function (v) {
     var r = v.result || {};
     var bar = document.getElementById("cleanbar");
     var lines = ["<h3>清理完成</h3>"];
     lines.push("<div class='ok'>已清理 " + (r.sessions || 0) + " 条会话：删库行 " + (r.rowsDeleted || 0) +
-               " 行，正文/产物移入回收站 " + (r.bodiesMoved || 0) + " 个，释放 " +
+               " 行，正文/产物" + (perm ? "永久删除 " : "移入回收站 ") + (r.bodiesMoved || 0) + " 个，释放 " +
                ((r.freedBytes || 0) / 1048576).toFixed(1) + " MB。</div>");
     if ((r.failed || []).length) {
       lines.push("<div class='bad'>失败 " + r.failed.length + " 条：</div>");
       r.failed.forEach(function (f) { lines.push("<div class='list' style='display:block'>" + esc(f) + "</div>"); });
       lines.push("<div class='hint' style='padding:4px 0 0'>若提示数据库被锁：先退出 WorkBuddy，再重试一次。</div>");
     }
-    lines.push("<div class='hint' style='padding:6px 0 0'>正文文件在回收站里，需要时可右键还原；数据库行已删除，可从备份恢复。</div>");
+    lines.push("<div class='hint' style='padding:6px 0 0'>" +
+               (perm ? "正文文件已永久删除，无法恢复；" : "正文文件在回收站里，需要时可右键还原；") +
+               "数据库行已删除，可从备份恢复。</div>");
     lines.push("<div class='row'><button id='pick-close'>知道了</button></div>");
     bar.innerHTML = lines.join("");
     document.getElementById("pick-close").onclick = function () { bar.style.display = "none"; };

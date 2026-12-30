@@ -796,3 +796,46 @@ func TestParseCodexTailKeepsSessionMeta(t *testing.T) {
 		t.Error("项目路径丢了——它决定页面头部显示什么")
 	}
 }
+
+// TestCleanRowsDeletePermanentlySkipsTrash 确认 Delete=true 时直接删文件、不走回收站。
+func TestCleanRowsDeletePermanentlySkipsTrash(t *testing.T) {
+	dir := t.TempDir()
+	proj := filepath.Join(dir, "projects", "s")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := filepath.Join(proj, "abc.jsonl")
+	if err := os.WriteFile(body, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(proj, "abc.file-rollback.ndjson")
+	if err := os.WriteFile(artifact, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	trashed := false
+	res, err := CleanRows(&RowPlan{Targets: []rowTarget{{
+		ID: "abc", Vendor: VendorWBCN, DBPath: filepath.Join(dir, "wb.db"),
+		Tables: []rowTable{{"sessions", "id"}},
+	}}}, RowCleanDeps{
+		DataDirOf:  func(Vendor) string { return dir },
+		Trash:      func(string) error { trashed = true; return nil },
+		DeleteRows: func(string, []string, []SQLStatement) ([]int, error) { return []int{1}, nil },
+	}, CleanOptions{Delete: true})
+
+	if err != nil {
+		t.Fatalf("不该报错: %v", err)
+	}
+	if trashed {
+		t.Fatal("Delete=true 不该调用回收站")
+	}
+	if res.BodiesMoved != 2 || res.RowsDeleted != 1 {
+		t.Fatalf("应删 2 个文件并删 1 行，实际 moved=%d rows=%d", res.BodiesMoved, res.RowsDeleted)
+	}
+	if _, err := os.Stat(body); !os.IsNotExist(err) {
+		t.Fatalf("正文应已永久删除，err=%v", err)
+	}
+	if _, err := os.Stat(artifact); !os.IsNotExist(err) {
+		t.Fatalf("同目录产物应已永久删除，err=%v", err)
+	}
+}

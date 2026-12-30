@@ -32,7 +32,7 @@
 | 能力 | 入口 | 说明 |
 |---|---|---|
 | 体量画像 + 自动勾选 | `GET /api/sessions` 的 `health` / `autoPick` 字段 | WB 会话扫 jsonl 算最大 `contextTokens`、图片张数/字节、行数、文件大小；`autoPick` = 候选（超期且超出保底）**或** 大上下文（≥300k）**或** 媒体多（≥8 张 / ≥5MB）**或** 正文 ≥10MB，且不在项目保底名次、不是 `working`、不是 24 小时内新建的 |
-| 清理已勾选 | `POST /api/sessions/clean/pick` `{picks:[{id,vendor}], dryRun, confirm}` | 预演 → 确认；先备份 `workbuddy.db`，正文与同目录产物（`.file-rollback.ndjson`、`.meta.json`）移入回收站，再删库行（`session_usage_credit` / `session_turn_interruptions` / `session_model_switch_events` / `session_usage` / `sessions`）。**不可逆部分只有库行**，且建议先退出 WorkBuddy |
+| 清理已勾选 | `POST /api/sessions/clean/pick` `{picks:[{id,vendor}], dryRun, confirm}` | 预演 → 确认；先备份 `workbuddy.db`，正文与同目录产物（`.file-rollback.ndjson`、`.meta.json`）移入回收站（勾选「永久删除」则不进回收站、两次确认后直接删除），再删库行（`session_usage_credit` / `session_turn_interruptions` / `session_model_switch_events` / `session_usage` / `sessions`）。**不可逆部分只有库行**，且建议先退出 WorkBuddy |
 | 交接提示词 | `POST /api/sessions/handoff` `{id?, note?}` | 只读原会话：从 jsonl 提取用户诉求（`<user_query>`，过滤 system-reminder / task-notification）、最后助手结论、Write/Edit 改过的文件、是否中断在用户提问上，落盘 `~/.wbmux/handoffs/handoff_<id8>_<stamp>.md`，只返回几行短提示词；同一会话只保留最新一份（重新生成会清理旧文件，列表也按会话去重） |
 
 配套修复：WorkBuddy 5.13+ 安装已不带 `better-sqlite3`（改用 Node 22 内置 `node:sqlite`），

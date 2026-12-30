@@ -69,10 +69,12 @@ func (s *Server) handleSessionsClean(w http.ResponseWriter, r *http.Request) {
 
 	// 默认预演。只有 POST 且显式 confirm 才真执行。
 	execute := false
+	permanentClean := false
 	if r.Method == http.MethodPost {
 		var req struct {
-			DryRun  bool `json:"dryRun"`
-			Confirm bool `json:"confirm"`
+			DryRun    bool `json:"dryRun"`
+			Confirm   bool `json:"confirm"`
+			Permanent bool `json:"permanent"`
 		}
 		if r.ContentLength > 0 {
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil {
@@ -82,6 +84,9 @@ func (s *Server) handleSessionsClean(w http.ResponseWriter, r *http.Request) {
 		}
 		// 两个字段都要：dryRun 必须**明确为 false**，且 confirm 为 true。
 		execute = req.Confirm && !req.DryRun
+		if execute && req.Permanent {
+			permanentClean = true
+		}
 	}
 
 	view := cleanView{
@@ -92,7 +97,7 @@ func (s *Server) handleSessionsClean(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if execute {
-		res, err := sessions.CleanTargets(plan, sessions.CleanOptions{})
+		res, err := sessions.CleanTargets(plan, sessions.CleanOptions{Delete: permanentClean})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -101,8 +106,12 @@ func (s *Server) handleSessionsClean(w http.ResponseWriter, r *http.Request) {
 		view.Result = &res
 
 		// 改动了用户的历史数据，落一行日志。
-		s.logf("会话清理：%d 个文件移入回收站，释放 %.0f MB（失败 %d，跳过 %d）",
-			res.Moved, float64(res.Freed)/1048576, len(res.Failed), len(res.Skipped))
+		how := "移入回收站"
+		if permanentClean {
+			how = "永久删除"
+		}
+		s.logf("会话清理：%d 个文件%s，释放 %.0f MB（失败 %d，跳过 %d）",
+			res.Moved, how, float64(res.Freed)/1048576, len(res.Failed), len(res.Skipped))
 
 		// 清理改了磁盘上的会话文件，缓存的索引已经不准了 → 丢掉它。
 		// 不丢的话下次打开会话中心会看到刚清掉的那些还在列表里。
@@ -120,12 +129,12 @@ func (s *Server) handleSessionsClean(w http.ResponseWriter, r *http.Request) {
 
 // pickTargetView 是"清理已勾选"里的一条。
 type pickTargetView struct {
-	ID       string            `json:"id"`
-	Vendor   string            `json:"vendor"`
-	Title    string            `json:"title,omitempty"`
-	DBPath   string            `json:"dbPath"`
-	BodyPath string            `json:"bodyPath,omitempty"`
-	BodySize int64             `json:"bodySize"`
+	ID       string `json:"id"`
+	Vendor   string `json:"vendor"`
+	Title    string `json:"title,omitempty"`
+	DBPath   string `json:"dbPath"`
+	BodyPath string `json:"bodyPath,omitempty"`
+	BodySize int64  `json:"bodySize"`
 	// Artifacts 是随正文一并移走的同目录产物数（rollback / meta 等）。
 	Artifacts int              `json:"artifacts,omitempty"`
 	Tables    int              `json:"tables"`
@@ -134,10 +143,10 @@ type pickTargetView struct {
 
 // pickView 是"清理已勾选"的预演/结果。
 type pickView struct {
-	Targets   []pickTargetView      `json:"targets"`
-	Refused   []sessions.RowRefusal `json:"refused,omitempty"`
-	TotalBody int64                 `json:"totalBodyBytes"`
-	Executed  bool                  `json:"executed"`
+	Targets   []pickTargetView         `json:"targets"`
+	Refused   []sessions.RowRefusal    `json:"refused,omitempty"`
+	TotalBody int64                    `json:"totalBodyBytes"`
+	Executed  bool                     `json:"executed"`
 	Result    *sessions.RowCleanResult `json:"result,omitempty"`
 }
 
@@ -156,10 +165,11 @@ func (s *Server) handleSessionsPickClean(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		IDs     []string           `json:"ids"`
-		Picks   []sessions.PickRef `json:"picks"`
-		DryRun  bool               `json:"dryRun"`
-		Confirm bool               `json:"confirm"`
+		IDs       []string           `json:"ids"`
+		Picks     []sessions.PickRef `json:"picks"`
+		DryRun    bool               `json:"dryRun"`
+		Confirm   bool               `json:"confirm"`
+		Permanent bool               `json:"permanent"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求体无法解析")
@@ -305,15 +315,19 @@ func (s *Server) handleSessionsPickClean(w http.ResponseWriter, r *http.Request)
 				}
 				return migrate.DeleteRows(s.probe(), s.variantForDBPath(dbPath), dbPath, tables, ms)
 			},
-		}, sessions.CleanOptions{})
+		}, sessions.CleanOptions{Delete: req.Permanent})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		view.Executed = true
 		view.Result = &res
-		s.logf("会话清理（勾选）：%d 条会话，删 %d 行，正文/产物移入回收站 %d 个（%.0f MB），失败 %d",
-			res.Sessions, res.RowsDeleted, res.BodiesMoved, float64(res.FreedBytes)/1048576, len(res.Failed))
+		how := "移入回收站"
+		if req.Permanent {
+			how = "永久删除"
+		}
+		s.logf("会话清理（勾选）：%d 条会话，删 %d 行，正文/产物%s %d 个（%.0f MB），失败 %d",
+			res.Sessions, res.RowsDeleted, how, res.BodiesMoved, float64(res.FreedBytes)/1048576, len(res.Failed))
 		sessions.InvalidateCache()
 	} else {
 		if res, err := sessions.CleanRows(plan, sessions.RowCleanDeps{
@@ -408,10 +422,12 @@ func (s *Server) handleSessionsCleanRows(w http.ResponseWriter, r *http.Request)
 	}
 
 	execute := false
+	permanentClean := false
 	if r.Method == http.MethodPost {
 		var req struct {
-			DryRun  bool `json:"dryRun"`
-			Confirm bool `json:"confirm"`
+			DryRun    bool `json:"dryRun"`
+			Confirm   bool `json:"confirm"`
+			Permanent bool `json:"permanent"`
 		}
 		if r.ContentLength > 0 {
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil {
@@ -420,6 +436,9 @@ func (s *Server) handleSessionsCleanRows(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		execute = req.Confirm && !req.DryRun
+		if execute && req.Permanent {
+			permanentClean = true
+		}
 	}
 
 	if !execute {
@@ -445,7 +464,7 @@ func (s *Server) handleSessionsCleanRows(w http.ResponseWriter, r *http.Request)
 			}
 			return migrate.DeleteRows(s.probe(), variant.CN, dbPath, tables, ms)
 		},
-	}, sessions.CleanOptions{})
+	}, sessions.CleanOptions{Delete: permanentClean})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -453,8 +472,12 @@ func (s *Server) handleSessionsCleanRows(w http.ResponseWriter, r *http.Request)
 
 	view.Executed = true
 	view.Result = &res
-	s.logf("会话清理（库行）：删 %d 条会话 / %d 行，正文移入回收站 %d 个（%.0f MB）",
-		res.Sessions, res.RowsDeleted, res.BodiesMoved, float64(res.FreedBytes)/1048576)
+	how := "移入回收站"
+	if permanentClean {
+		how = "永久删除"
+	}
+	s.logf("会话清理（库行）：删 %d 条会话 / %d 行，正文%s %d 个（%.0f MB）",
+		res.Sessions, res.RowsDeleted, how, res.BodiesMoved, float64(res.FreedBytes)/1048576)
 	sessions.InvalidateCache()
 	writeJSON(w, view)
 }

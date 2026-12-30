@@ -704,6 +704,8 @@
           return "<li>" + pcEsc(r.reason) + "（" + pcEsc((r.id || "").slice(0, 8)) + "）</li>";
         }).join("") + "</ul>";
       }
+      html += "<label style='display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--warn)'>" +
+        "<input type='checkbox' id='pc-permanent'> 永久删除（不进回收站，删了无法恢复）</label>";
       html += "<div class='pc-actions'><button class='handoff-btn' id='pc-go'>确认清理 " + targets.length + " 条</button>" +
         "<button class='pc-btn2' id='pc-cancel'>取消</button></div>";
       box.innerHTML = html;
@@ -724,13 +726,19 @@
     });
   }
   function pcExecute(go) {
+    var permEl = document.getElementById("pc-permanent");
+    var perm = !!(permEl && permEl.checked);
+    if (perm) {
+      if (!confirm("已勾选「永久删除」：正文/产物不进回收站，删了无法恢复！\n\n继续？") ||
+          !confirm("再次确认：以上会话将被永久删除且无法恢复。\n\n确定继续？")) return;
+    }
     go.disabled = true;
     go.textContent = "清理中…";
     var box = document.getElementById("pc-preview");
-    post("/api/sessions/clean/pick?days=30&keep=1", { picks: pcPickedRefs(), dryRun: false, confirm: true }).then(function (v) {
+    post("/api/sessions/clean/pick?days=30&keep=1", { picks: pcPickedRefs(), dryRun: false, confirm: true, permanent: perm }).then(function (v) {
       var r = v.result || {};
       var html = "<div class='pc-ok'>已清理 " + (r.sessions || 0) + " 条会话：删库行 " + (r.rowsDeleted || 0) +
-        " 行，正文/产物移入回收站 " + (r.bodiesMoved || 0) + " 个，释放 " + pcBytes(r.freedBytes || 0) + "。</div>";
+        " 行，正文/产物" + (perm ? "永久删除 " : "移入回收站 ") + (r.bodiesMoved || 0) + " 个，释放 " + pcBytes(r.freedBytes || 0) + "。</div>";
       if ((r.failed || []).length) {
         html += "<div class='pc-bad'>失败 " + r.failed.length + " 条：</div><ul>" +
           r.failed.map(function (f) { return "<li>" + pcEsc(f) + "</li>"; }).join("") + "</ul>";
