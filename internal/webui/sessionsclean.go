@@ -118,6 +118,229 @@ func (s *Server) handleSessionsClean(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, view)
 }
 
+// pickTargetView 是"清理已勾选"里的一条。
+type pickTargetView struct {
+	ID       string            `json:"id"`
+	Vendor   string            `json:"vendor"`
+	Title    string            `json:"title,omitempty"`
+	DBPath   string            `json:"dbPath"`
+	BodyPath string            `json:"bodyPath,omitempty"`
+	BodySize int64             `json:"bodySize"`
+	// Artifacts 是随正文一并移走的同目录产物数（rollback / meta 等）。
+	Artifacts int              `json:"artifacts,omitempty"`
+	Tables    int              `json:"tables"`
+	Health    *sessions.Health `json:"health,omitempty"`
+}
+
+// pickView 是"清理已勾选"的预演/结果。
+type pickView struct {
+	Targets   []pickTargetView      `json:"targets"`
+	Refused   []sessions.RowRefusal `json:"refused,omitempty"`
+	TotalBody int64                 `json:"totalBodyBytes"`
+	Executed  bool                  `json:"executed"`
+	Result    *sessions.RowCleanResult `json:"result,omitempty"`
+}
+
+// handleSessionsPickClean 清理用户在会话中心**勾选**的那些会话。
+//
+// 与 /api/sessions/clean（按规则整组清独占文件）和 /api/sessions/clean/rows
+// （按候选规则清库行）都不同：这里由 ids 说了算，不要求超期——用户勾一个
+// 527k 上下文的会话，正是这个功能存在的理由。
+//
+// 仍然是两步：POST {ids} 只预演；POST {ids, dryRun:false, confirm:true} 才执行。
+// 执行前先备份数据库；正文/产物移入回收站（可恢复），库行删除（不可逆）。
+// 建议先退出 WorkBuddy 再执行——它运行时可能锁住 workbuddy.db。
+func (s *Server) handleSessionsPickClean(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "只接受 POST")
+		return
+	}
+	var req struct {
+		IDs     []string           `json:"ids"`
+		Picks   []sessions.PickRef `json:"picks"`
+		DryRun  bool               `json:"dryRun"`
+		Confirm bool               `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求体无法解析")
+		return
+	}
+	// 去空去重，并且限个数：一次点几百条多半是误操作。
+	// picks 优先（带来源，能区分跨源同 id）；只给 ids 时兼容处理。
+	var picks []sessions.PickRef
+	seen := map[string]bool{}
+	add := func(id string, v sessions.Vendor) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		k := string(v) + "|" + id
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		picks = append(picks, sessions.PickRef{ID: id, Vendor: v})
+	}
+	for _, p := range req.Picks {
+		add(p.ID, p.Vendor)
+	}
+	if len(picks) == 0 {
+		for _, id := range req.IDs {
+			add(id, "")
+		}
+	}
+	if len(picks) == 0 {
+		writeErr(w, http.StatusBadRequest, "没有选中任何会话")
+		return
+	}
+	if len(picks) > 500 {
+		writeErr(w, http.StatusBadRequest, "一次最多清理 500 条会话")
+		return
+	}
+
+	q := r.URL.Query()
+	days := intParam(q.Get("days"), 30)
+	keep := intParam(q.Get("keep"), 1)
+
+	scanMu.Lock()
+	idx, err := sessions.Scan(s.probe(), sessions.Options{KeepDays: days, KeepPerProject: keep})
+	scanMu.Unlock()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	plan := sessions.BuildRowPlanForPicks(idx, picks)
+
+	// 点名了但索引里没有的也要交代一句，不能悄悄跳过。
+	found := map[string]bool{}
+	for _, t := range plan.Targets {
+		found[string(t.Vendor)+"|"+t.ID] = true
+	}
+	for _, rf := range plan.Refused {
+		found[string(rf.Vendor)+"|"+rf.ID] = true
+	}
+	for _, p := range picks {
+		if p.Vendor == "" {
+			hit := false
+			for _, t := range plan.Targets {
+				if t.ID == p.ID {
+					hit = true
+				}
+			}
+			for _, rf := range plan.Refused {
+				if rf.ID == p.ID {
+					hit = true
+				}
+			}
+			if hit {
+				continue
+			}
+		} else if found[string(p.Vendor)+"|"+p.ID] {
+			continue
+		}
+		plan.Refused = append(plan.Refused, sessions.RowRefusal{
+			ID: p.ID, Vendor: p.Vendor, Reason: "没找到这个会话（可能已经删了，或不在当前扫描范围）",
+		})
+	}
+
+	view := pickView{Refused: plan.Refused}
+	healthByID := map[string]*sessions.Health{}
+	for i := range idx.Sessions {
+		healthByID[idx.Sessions[i].ID] = idx.Sessions[i].Health
+	}
+	// 正文索引按来源建一次（逐条 FindBodyFiles 是 N 次整树遍历，36 条就慢 2 秒）。
+	bodyMaps := map[sessions.Vendor]map[string]string{}
+	bodyOf := func(v sessions.Vendor, id string) string {
+		m, ok := bodyMaps[v]
+		if !ok {
+			m = sessions.BodyIndex(s.dataDirOf(v))
+			bodyMaps[v] = m
+		}
+		return m[id]
+	}
+	for _, t := range plan.Targets {
+		v := pickTargetView{
+			ID: t.ID, Vendor: string(t.Vendor), Title: t.Title,
+			DBPath: t.DBPath, Tables: len(t.Tables), Health: healthByID[t.ID],
+		}
+		if t.Vendor == sessions.VendorWBCN || t.Vendor == sessions.VendorWBIntl {
+			if body := bodyOf(t.Vendor, t.ID); body != "" {
+				v.BodyPath = body
+				if fi, err := os.Stat(body); err == nil {
+					v.BodySize = fi.Size()
+					view.TotalBody += fi.Size()
+				}
+				// 预估同目录产物数：jsonl 之外的 <id>.* 文件（rollback/meta）。
+				if entries, err := os.ReadDir(filepath.Dir(body)); err == nil {
+					prefix := t.ID + "."
+					for _, e := range entries {
+						if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && e.Name() != filepath.Base(body) {
+							v.Artifacts++
+						}
+					}
+				}
+			}
+		}
+		view.Targets = append(view.Targets, v)
+	}
+
+	execute := req.Confirm && !req.DryRun
+
+	if execute {
+		// 执行前先备份数据库：删库行不可逆，没有备份就没有退路。
+		for _, backupPath := range distinctDBPaths(plan) {
+			if err := s.backupDBFile(backupPath); err != nil {
+				writeErr(w, http.StatusInternalServerError,
+					"备份数据库失败，已中止（没有备份就不删）："+err.Error())
+				return
+			}
+		}
+		res, err := sessions.CleanRows(plan, sessions.RowCleanDeps{
+			DataDirOf: s.dataDirOf,
+			DeleteRows: func(dbPath string, tables []string, stmts []sessions.SQLStatement) ([]int, error) {
+				ms := make([]migrate.Statement, 0, len(stmts))
+				for _, st := range stmts {
+					ms = append(ms, migrate.Statement{SQL: st.SQL, Params: st.Params})
+				}
+				return migrate.DeleteRows(s.probe(), s.variantForDBPath(dbPath), dbPath, tables, ms)
+			},
+		}, sessions.CleanOptions{})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		view.Executed = true
+		view.Result = &res
+		s.logf("会话清理（勾选）：%d 条会话，删 %d 行，正文/产物移入回收站 %d 个（%.0f MB），失败 %d",
+			res.Sessions, res.RowsDeleted, res.BodiesMoved, float64(res.FreedBytes)/1048576, len(res.Failed))
+		sessions.InvalidateCache()
+	} else {
+		if res, err := sessions.CleanRows(plan, sessions.RowCleanDeps{
+			DataDirOf:  s.dataDirOf,
+			DeleteRows: func(string, []string, []sessions.SQLStatement) ([]int, error) { return nil, nil },
+		}, sessions.CleanOptions{DryRun: true}); err == nil {
+			view.Result = &res
+			view.TotalBody = res.FreedBytes
+		}
+	}
+
+	writeJSON(w, view)
+}
+
+// variantForDBPath 按数据库路径判断属于国内档还是国际档。
+//
+// 删库行要借那一档的 Electron runtime 跑 better-sqlite3（见 migrate.DeleteRows），
+// 不能一律按国内档——国际档的数据目录是 ~/.workbuddy-ai。
+func (s *Server) variantForDBPath(dbPath string) variant.ID {
+	intl := filepath.Clean(s.probe().DataDir(variant.Intl))
+	got := filepath.Clean(dbPath)
+	if intl != "" && strings.HasPrefix(strings.ToLower(got), strings.ToLower(intl)) {
+		return variant.Intl
+	}
+	return variant.CN
+}
+
 // rowView 是"删库行"的计划。
 type rowView struct {
 	Side     string                   `json:"side"`

@@ -174,6 +174,48 @@
      2026-10-01 的"重新扫描无响应"就是这么来的。 */
   .empty { color: var(--ink-3); padding: 30px; text-align: center; }
   .hint { color: var(--ink-3); font-size: 12px; padding: 0 18px; }
+
+  /* 勾选列：默认勾选由后端 autoPick 给，用户可改。 */
+  th.pick, td.pick { width: 26px; text-align: center; }
+  td.pick input { width: 14px; height: 14px; cursor: pointer; accent-color: var(--brand); }
+  /* 健康徽章：大上下文 / 媒体多 / 超大文件 / 自动勾选 */
+  .hbadge { display: inline-block; padding: 0 6px; margin: 1px 4px 1px 0; border-radius: 8px;
+            font-size: 10.5px; border: 1px solid var(--g5); color: var(--ink-2); white-space: nowrap; }
+  .hbadge.big   { color: #d98a5f; border-color: #6b4630; }
+  .hbadge.media { color: #b48ecb; border-color: #543f66; }
+  .hbadge.file  { color: #c9a24a; border-color: #5f4c24; }
+  .hbadge.auto  { color: var(--brand); border-color: #2e525a; }
+  .picked { color: var(--brand); }
+  /* 交接提示词弹窗 */
+  #handoff-mask { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
+                  align-items: center; justify-content: center; z-index: 50; }
+  #handoff-mask.open { display: flex; }
+  #handoff-box { width: min(860px, 92vw); max-height: 86vh; background: var(--g1);
+                 border: 1px solid var(--g5); border-radius: 10px;
+                 display: flex; flex-direction: column; }
+  #handoff-box .hd { padding: 10px 14px; border-bottom: 1px solid var(--g4);
+                     display: flex; align-items: center; gap: 8px; }
+  #handoff-box .hd b { flex: 1; font-size: 13px; }
+  #handoff-box .hd button { background: var(--g3); color: var(--ink); border: 1px solid var(--g5);
+                            border-radius: 6px; padding: 4px 12px; font-size: 12px; cursor: pointer; }
+  #handoff-box .hd button:hover { background: var(--g4); }
+  #handoff-box pre { margin: 0; padding: 12px 14px; overflow: auto; flex: 1;
+                     white-space: pre-wrap; word-break: break-word;
+                     font: 12px/1.65 var(--mono); color: var(--ink); }
+  #handoff-box .bd { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  #handoff-box .bd .hint { padding: 0; line-height: 1.6; }
+  #handoff-box textarea { width: 100%; min-height: 64px; resize: vertical; background: var(--g2);
+                          color: var(--ink); border: 1px solid var(--g5); border-radius: 6px;
+                          padding: 7px 9px; font: 12.5px/1.55 var(--sans); }
+  #handoff-box textarea:focus { outline: none; border-color: var(--brand); }
+  #handoff-box .row { display: flex; gap: 8px; align-items: center; }
+  #handoff-box .row button { background: var(--g3); color: var(--ink); border: 1px solid var(--brand);
+                             border-radius: 6px; padding: 5px 14px; font-size: 12.5px; cursor: pointer; }
+  #handoff-box .row button:hover { background: var(--g4); }
+  #handoff-box .row button:disabled { opacity: .5; cursor: wait; }
+  #handoff-box pre { max-height: 180px; border-top: 1px solid var(--g4); }
+  #handoff-box .ft { padding: 8px 14px; border-top: 1px solid var(--g4);
+                     color: var(--ink-3); font-size: 11.5px; }
 </style>
 </head>
 <body>
@@ -187,11 +229,15 @@
   <label class="sub"><input type="checkbox" id="onlyCand"> 只看清理候选</label>
   <button id="refresh">重新扫描</button>
   <button id="reload">套用参数</button>
+  <button id="cleanPicked">清理已选 <span id="pickN">0</span> 条…</button>
   <button id="clean">清理候选…</button>
+  <span class="sub" id="pickInfo"></span>
 </header>
 <div class="hint">
-  候选 = 超过保留期 <b>且</b> 在项目内名次高于保底值——每个项目永远至少留最新几条，
-  不会清到零。列表本身不删任何东西；要清点右边的按钮，它会先给你看清单。
+  候选 = 超过保留期 <b>且</b> 在项目内名次高于保底值——每个项目永远至少留最新几条。
+  <b>自动勾选</b>：候选、上下文峰值 ≥ 300k、图片 ≥ 8 张或媒体 ≥ 5MB、正文 ≥ 10MB 的会话
+  会默认打勾（每项目保底的最新 1 条和最近 24 小时活跃的不自动勾），可以手动取消/补选；
+  点「清理已选」先看清单、再确认。<b>交接</b> 会把会话提炼成一段可粘贴到新会话的提示词。
 </div>
 <div class="warnbar" id="warn" style="display:none"></div>
 <div id="cleanbar" style="display:none"></div>
@@ -199,13 +245,34 @@
   <div id="projects"></div>
   <div id="detail"><div class="empty">加载中…</div></div>
 </main>
+<div id="handoff-mask">
+  <div id="handoff-box">
+    <div class="hd">
+      <b id="handoff-title">会话交接</b>
+      <button id="handoff-close">关闭</button>
+    </div>
+    <div class="bd">
+      <div class="hint" id="handoff-hint">
+        完整交接会保存为文件（<code>~/.wbmux/handoffs/</code>），这里只把一段<b>短提示词</b>复制到剪贴板；
+        详细内容请到 wbmux 小面板的「最近交接」里看。
+      </div>
+      <textarea id="handoff-note" rows="3" placeholder="可选：下一步要做什么（例如：继续排查 XX 问题，或先读完交接待命）"></textarea>
+      <div class="row">
+        <button id="handoff-go">生成交接并复制提示词</button>
+        <span id="handoff-state" class="hint" style="padding:0"></span>
+      </div>
+      <pre id="handoff-md" style="display:none"></pre>
+    </div>
+    <div class="ft">短提示词粘贴到新会话开头即可：新会话会先读取交接文档，再接着做。只读原会话，不改动任何会话。</div>
+  </div>
+</div>
 <script>
 "use strict";
 // 令牌跟首页同一模型：在 ?t= 里带着，API 调用原样回传。
 var TOKEN = new URLSearchParams(location.search).get("t") || "";
 var API = "/api/sessions?t=" + encodeURIComponent(TOKEN);
 
-var state = { idx: null, sel: null };
+var state = { idx: null, sel: null, picked: {} };
 
 // 生命周期事件流：服务端退出（Ctrl+C / 进程被杀）时连接立刻断，app 窗口
 // 自关；普通标签页退回"服务已退出"提示。onerror 不立刻认定退出——
@@ -288,6 +355,10 @@ function load(refresh) {
 
 function render(idx) {
   state.idx = idx;
+  // 每次加载都按后端的 autoPick 重置默认勾选：用户上一轮的手动改动
+  // 不跨次保留，免得清理完一批后勾选状态和列表对不上。
+  state.picked = {};
+  (idx.sessions || []).forEach(function (s) { if (s.autoPick) state.picked[pickKey(s)] = true; });
   document.getElementById("gen").textContent =
     "扫描于 " + fmtMs(idx.generatedAt) + (idx.cached ? "（缓存）" : "") +
     " · 共 " + idx.sessions.length + " 条会话 / " + idx.projects.length + " 个项目";
@@ -326,6 +397,7 @@ function render(idx) {
 
   renderProjects();
   renderDetail();
+  updatePickUI();
 }
 
 function passFilters(p, sessions) {
@@ -351,11 +423,13 @@ function renderProjects() {
     var badges = Object.keys(p.vendors).sort().map(function (v) {
       return '<span class="vb ' + esc(v) + '">' + esc(v) + "×" + p.vendors[v] + "</span>";
     }).join(" ");
+    var pk = ss.filter(function (s) { return state.picked[pickKey(s)]; }).length;
     return '<div class="proj' + (state.sel === p.path ? " sel" : "") + '" data-p="' + esc(p.path) + '">' +
       '<div class="name">' + esc(p.display) + "</div>" +
       '<div class="meta">' + badges +
       "<span>最近 " + fmtMs(p.lastMs) + "</span>" +
       "<span>" + p.count + " 条</span>" +
+      (pk ? '<span class="picked">已选 ' + pk + " 条</span>" : "") +
       (p.creditsTotal ? "<span>" + fmtCredits(p.creditsTotal) + " 积分</span>" : "") +
       (p.totalBytes ? "<span>" + fmtBytes(p.totalBytes) + "</span>" : "") +
       (p.onlyStale ? '<span class="stale">⚠ 全部超期（保底 ' + state.idx.keepPerProject + " 条仍在）</span>" : "") +
@@ -429,6 +503,40 @@ function wireProjectScroll() {
   box.addEventListener("pointercancel", endDrag);
 }
 
+// pickKey 用"来源|id"做勾选键：实测同一个 id 可能同时存在于 wb-cn 与
+// wb-intl（迁移/双装留下的副本），只按 id 会一次勾上/删掉两边。
+function pickKey(s) {
+  return s.vendor + "|" + s.id;
+}
+
+// rowDeletable 说明这条会话能不能在界面上勾选清理。
+// 只有"正文在独立文件 + 库行可删"的源开放（WB 双档、ZCode）；
+// 其它源后端会拒绝，界面上也不给勾选框。
+function rowDeletable(s) {
+  return s.vendor === "wb-cn" || s.vendor === "wb-intl" || s.vendor === "zcode";
+}
+
+// healthBadges 渲染一条会话的体量徽章（大上下文 / 媒体多 / 超大文件 / 自动勾选）。
+function healthBadges(s) {
+  var h = s.health || {};
+  var out = "";
+  if (h.bigContext) {
+    out += '<span class="hbadge big" title="上下文峰值 ' + (h.maxContextTokens || 0) +
+           ' tokens">大上下文 ' + Math.round((h.maxContextTokens || 0) / 1000) + 'k</span>';
+  }
+  if (h.mediaHeavy) {
+    var mb = h.mediaBytes ? fmtBytes(h.mediaBytes) : "0B";
+    out += '<span class="hbadge media" title="图片 ' + (h.images || 0) + ' 张 / ' + mb +
+           '">媒体 ' + (h.images || 0) + ' 张/' + mb + '</span>';
+  }
+  if (h.hugeFile) {
+    out += '<span class="hbadge file" title="正文 ' + fmtBytes(s.sizeBytes) + ' / ' +
+           (h.lines || 0) + ' 行">正文 ' + fmtBytes(s.sizeBytes) + '</span>';
+  }
+  if (s.autoPick) out += '<span class="hbadge auto" title="按规则自动勾选，可取消">自动勾选</span>';
+  return out;
+}
+
 function renderDetail() {
   var box = document.getElementById("detail");
   var ss = state.idx.sessions.filter(function (s) { return s.project === state.sel; });
@@ -442,14 +550,20 @@ function renderDetail() {
     return true;
   });
   if (!state.sel) { box.innerHTML = '<div class="empty">← 选一个项目</div>'; return; }
+  var pickable = rows.filter(rowDeletable);
   box.innerHTML = "<table><thead><tr>" +
-    "<th>来源</th><th>标题</th><th>更新</th><th>大小</th><th>积分</th><th>类别</th><th>候选</th><th>位置</th><th></th>" +
+    '<th class="pick"><input type="checkbox" id="pick-all" title="全选/全不选当前项目的可清理会话"' +
+      (pickable.length && pickable.every(function (s) { return state.picked[pickKey(s)]; }) ? " checked" : "") +
+      (pickable.length ? "" : " disabled") + "></th>" +
+    "<th>来源</th><th>标题</th><th>更新</th><th>大小</th><th>上下文/媒体</th><th>积分</th><th>类别</th><th>候选</th><th>位置</th><th></th>" +
     "</tr></thead><tbody>" + rows.map(function (s, i) {
       // 只有能导出的源给按钮。不能导的给一句说明，而不是一个点了报错的按钮。
       // "能不能看"与"能不能导出"现在是同一批源，但判断分开写：
       // 以后 Claude 可能先能看、还不能导。
       var canView = s.vendor === "codex" || s.vendor === "cursor";
       var canExp = s.vendor === "codex" || s.vendor === "cursor";
+      var canPick = rowDeletable(s);
+      var isWB = s.vendor === "wb-cn" || s.vendor === "wb-intl";
       var act = "";
       if (canView) {
         act += '<button class="mini open" data-i="' + i + '">打开</button>';
@@ -457,14 +571,20 @@ function renderDetail() {
       if (canExp) {
         act += '<button class="mini" data-i="' + i + '">导出</button>';
       }
-      if (!canView && !canExp) {
+      if (isWB) {
+        act += '<button class="mini handoff" data-i="' + i + '" title="把这条会话提炼成可粘贴到新会话的交接提示词">交接</button>';
+      }
+      if (!canView && !canExp && !isWB) {
         act = '<span class="nope" title="这个源的正文不在独立文件里，暂不支持直接查看">—</span>';
       }
       return "<tr" + (s.candidate ? ' class="cand"' : "") + ">" +
+        '<td class="pick">' + (canPick ? '<input type="checkbox" class="pickbox" data-i="' + i + '"' +
+          (state.picked[pickKey(s)] ? " checked" : "") + ">" : "") + "</td>" +
         '<td><span class="vb ' + esc(s.vendor) + '">' + esc(s.vendor) + "</span></td>" +
         '<td class="title">' + esc(s.title) + (s.archived ? ' <span class="archived">（已归档）</span>' : "") + "</td>" +
         "<td>" + fmtMs(s.updatedMs) + "</td>" +
         "<td>" + fmtBytes(s.sizeBytes) + "</td>" +
+        "<td>" + healthBadges(s) + "</td>" +
         "<td>" + fmtCredits(s.credits) + "</td>" +
         "<td>" + esc(s.kind || "") + "</td>" +
         "<td>" + (s.candidate ? '<span class="candmark">候选 #' + s.rank + "</span>" : "#" + s.rank) + "</td>" +
@@ -478,12 +598,39 @@ function renderDetail() {
   window.__expIds = rows.filter(function (s) { return s.vendor === "codex"; })
                        .map(function (s) { return s.id; });
 
+  // 勾选框：改 state.picked，只更新计数，不重绘整张表（重绘会丢焦点）。
+  Array.prototype.forEach.call(box.querySelectorAll("input.pickbox"), function (cb) {
+    cb.onchange = function () {
+      var s = rows[Number(cb.getAttribute("data-i"))];
+      if (!s) return;
+      if (cb.checked) state.picked[pickKey(s)] = true;
+      else delete state.picked[pickKey(s)];
+      updatePickUI();
+      renderProjects();
+    };
+  });
+  var all = document.getElementById("pick-all");
+  if (all) {
+    all.onchange = function () {
+      pickable.forEach(function (s) {
+        if (all.checked) state.picked[pickKey(s)] = true;
+        else delete state.picked[pickKey(s)];
+      });
+      renderDetail();
+      renderProjects();
+      updatePickUI();
+    };
+  }
+
   // 绑"导出"。用 data-i 回指 rows 里的下标，避免把 id 拼进 HTML 属性
   // ——会话标题里可能有引号，拼进去会把属性截断。
   Array.prototype.forEach.call(box.querySelectorAll("button.mini.open"), function (b) {
     b.onclick = function () { openSession(rows[Number(b.getAttribute("data-i"))]); };
   });
-  Array.prototype.forEach.call(box.querySelectorAll("button.mini:not(.open)"), function (b) {
+  Array.prototype.forEach.call(box.querySelectorAll("button.mini.handoff"), function (b) {
+    b.onclick = function () { doHandoff(rows[Number(b.getAttribute("data-i"))], b); };
+  });
+  Array.prototype.forEach.call(box.querySelectorAll("button.mini:not(.open):not(.handoff)"), function (b) {
     b.onclick = function () { doExport(rows[Number(b.getAttribute("data-i"))], b); };
   });
 }
@@ -693,6 +840,228 @@ function doClean(btn) {
     document.getElementById("clean-close").onclick = function () { bar.style.display = "none"; };
   });
 }
+
+// ---------- 清理已勾选（WB 库行 + 正文） ----------
+//
+// 与「清理候选…」不同：那个按规则整组清"独占文件"；这里清的是用户
+// 勾选的会话——正文/产物移入回收站（可恢复），库行删除（不可逆）。
+// 同样两步：先预演看清单，再确认执行；执行前后端会先备份数据库。
+
+function pickedRefs() {
+  return Object.keys(state.picked).map(function (k) {
+    var i = k.indexOf("|");
+    return { vendor: k.slice(0, i), id: k.slice(i + 1) };
+  });
+}
+
+function updatePickUI() {
+  var n = pickedRefs().length;
+  var total = (state.idx && state.idx.sessions ? state.idx.sessions : [])
+    .filter(function (s) { return s.autoPick; }).length;
+  var el = document.getElementById("pickN");
+  if (el) el.textContent = String(n);
+  var info = document.getElementById("pickInfo");
+  if (info) {
+    info.textContent = n ? ("已选 " + n + " 条（其中自动勾选 " + total + " 条）") : "没有勾选任何会话";
+  }
+  var btn = document.getElementById("cleanPicked");
+  if (btn) btn.disabled = n === 0;
+}
+
+function renderPickPlan(v) {
+  var bar = document.getElementById("cleanbar");
+  var out = [];
+  var targets = v.targets || [];
+  var refused = v.refused || [];
+  out.push("<h3>清理已选 · 预演</h3>");
+  out.push("<div>将清理 <b>" + targets.length + "</b> 条会话，正文/产物约 <b>" +
+           ((v.totalBodyBytes || 0) / 1048576).toFixed(1) + " MB</b>。" +
+           (refused.length ? " <span class='warn'>" + refused.length + " 条不能清理</span>" : "") + "</div>");
+  out.push("<div class='hint' style='padding:6px 0 0'>预演没有动任何文件。执行时：正文与同目录产物" +
+           "（rollback/meta）移入回收站可恢复；数据库里的会话行会删除（不可逆，执行前自动备份 workbuddy.db）。" +
+           "<b>建议先退出 WorkBuddy 再执行</b>，避免它锁住数据库。</div>");
+
+  if (refused.length) {
+    out.push("<div style='margin-top:8px'><b>以下勾选项不能清理：</b></div>");
+    refused.forEach(function (r) {
+      out.push("<div class='list' style='display:block'>" + esc(r.reason) + "（" + esc(r.id) + "）</div>");
+    });
+  }
+  if (targets.length) {
+    out.push("<div class='list' id='pick-list'>");
+    targets.slice(0, 200).forEach(function (t) {
+      var tags = "";
+      if (t.health && t.health.bigContext) tags += " [大上下文 " + Math.round((t.health.maxContextTokens || 0) / 1000) + "k]";
+      if (t.health && t.health.mediaHeavy) tags += " [媒体 " + (t.health.images || 0) + "张]";
+      out.push("<div title='" + esc(t.bodyPath || t.dbPath) + "'>" +
+               ((t.bodySize || 0) / 1048576).toFixed(1).padStart(7) + " MB  " +
+               esc(t.vendor) + "  " + esc(t.title || "") + esc(tags) +
+               (t.artifacts ? "  (+" + t.artifacts + " 个产物)" : "") +
+               "  [" + t.tables + " 张表]</div>");
+    });
+    out.push("</div>");
+    if (targets.length > 200) {
+      out.push("<div class='hint' style='padding-left:0'>（只列出前 200 个，实际会清 " + targets.length + " 个）</div>");
+    }
+  }
+  out.push("<div class='row'>");
+  if (targets.length) {
+    out.push("<button class='danger' id='pick-go'>确认清理 " + targets.length + " 条</button>");
+  }
+  out.push("<button id='pick-cancel'>取消</button>");
+  out.push("<span id='pick-note' class='hint' style='padding:0'></span>");
+  out.push("</div>");
+  bar.innerHTML = out.join("");
+  bar.style.display = "";
+  var cancel = document.getElementById("pick-cancel");
+  if (cancel) cancel.onclick = function () { bar.style.display = "none"; };
+  var go = document.getElementById("pick-go");
+  if (go) go.onclick = function () { doPickClean(go); };
+}
+
+function loadPickPlan() {
+  var refs = pickedRefs();
+  if (!refs.length) return;
+  var btn = document.getElementById("cleanPicked");
+  btn.disabled = true;
+  var bar = document.getElementById("cleanbar");
+  bar.style.display = "";
+  bar.innerHTML = "<h3>清理已选</h3><div class='hint' style='padding:0'>" +
+                  "<span class='spinner'></span> 正在核对 " + refs.length + " 条会话…</div>";
+  fetchJSON("/api/sessions/clean/pick?t=" + encodeURIComponent(TOKEN) + cleanParams(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ picks: refs, dryRun: true })
+  }).then(renderPickPlan).catch(function (e) {
+    bar.innerHTML = "<h3>清理已选</h3><div class='bad'>核对失败：" + esc(e.message) +
+                    "</div><div class='row'><button id='pick-cancel2'>取消</button></div>";
+    var c = document.getElementById("pick-cancel2");
+    if (c) c.onclick = function () { bar.style.display = "none"; };
+  }).finally(function () { updatePickUI(); });
+}
+
+function doPickClean(btn) {
+  var note = document.getElementById("pick-note");
+  btn.disabled = true;
+  if (note) note.textContent = "正在移入回收站并删除会话行…";
+  fetchJSON("/api/sessions/clean/pick?t=" + encodeURIComponent(TOKEN) + cleanParams(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ picks: pickedRefs(), dryRun: false, confirm: true })
+  }).then(function (v) {
+    var r = v.result || {};
+    var bar = document.getElementById("cleanbar");
+    var lines = ["<h3>清理完成</h3>"];
+    lines.push("<div class='ok'>已清理 " + (r.sessions || 0) + " 条会话：删库行 " + (r.rowsDeleted || 0) +
+               " 行，正文/产物移入回收站 " + (r.bodiesMoved || 0) + " 个，释放 " +
+               ((r.freedBytes || 0) / 1048576).toFixed(1) + " MB。</div>");
+    if ((r.failed || []).length) {
+      lines.push("<div class='bad'>失败 " + r.failed.length + " 条：</div>");
+      r.failed.forEach(function (f) { lines.push("<div class='list' style='display:block'>" + esc(f) + "</div>"); });
+      lines.push("<div class='hint' style='padding:4px 0 0'>若提示数据库被锁：先退出 WorkBuddy，再重试一次。</div>");
+    }
+    lines.push("<div class='hint' style='padding:6px 0 0'>正文文件在回收站里，需要时可右键还原；数据库行已删除，可从备份恢复。</div>");
+    lines.push("<div class='row'><button id='pick-close'>知道了</button></div>");
+    bar.innerHTML = lines.join("");
+    document.getElementById("pick-close").onclick = function () { bar.style.display = "none"; };
+    // 索引缓存已被后端丢掉，重新拉一次让列表反映现状（勾选状态也会重置）。
+    load(false);
+  }).catch(function (e) {
+    if (note) note.textContent = "";
+    btn.disabled = false;
+    var bar = document.getElementById("cleanbar");
+    bar.innerHTML = "<h3>清理失败</h3><div class='bad'>" + esc(e.message) +
+                    "</div><div class='row'><button id='pick-close'>知道了</button></div>";
+    document.getElementById("pick-close").onclick = function () { bar.style.display = "none"; };
+  });
+}
+
+// ---------- 会话交接（落盘文档 + 短提示词） ----------
+//
+// 参考 zg 的"零损耗转生交接"：完整交接蒸馏成文档落到 ~/.wbmux/handoffs/，
+// 这里只生成并复制几行短提示词（指向文档路径）；长记录不往弹窗里塞，
+// 详细内容在 wbmux 小面板（/embed）的「最近交接」卡片里查看。
+function doHandoff(s, btn) {
+  window.__handoffSession = s;
+  window.__handoffDone = false;
+  window.__handoffText = "";
+  document.getElementById("handoff-title").textContent = "会话交接 · " + (s.title || "");
+  document.getElementById("handoff-note").value = "";
+  document.getElementById("handoff-note").disabled = false;
+  document.getElementById("handoff-hint").innerHTML =
+    "完整交接会保存为文件（<code>~/.wbmux/handoffs/</code>），这里只把一段<b>短提示词</b>复制到剪贴板；" +
+    "详细内容请到 wbmux 小面板的「最近交接」里看。";
+  var pre = document.getElementById("handoff-md");
+  pre.style.display = "none";
+  pre.textContent = "";
+  var go = document.getElementById("handoff-go");
+  go.disabled = false;
+  go.textContent = "生成交接并复制提示词";
+  document.getElementById("handoff-state").textContent = "";
+  document.getElementById("handoff-mask").classList.add("open");
+}
+
+function submitHandoff() {
+  var s = window.__handoffSession;
+  if (!s) return;
+  var go = document.getElementById("handoff-go");
+  var st = document.getElementById("handoff-state");
+  if (window.__handoffDone) {
+    copyText(window.__handoffText || "", function () { st.textContent = "已复制 ✓"; });
+    return;
+  }
+  go.disabled = true;
+  go.textContent = "生成中…";
+  fetchJSON("/api/sessions/handoff?t=" + encodeURIComponent(TOKEN) + cleanParams(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: s.id, note: document.getElementById("handoff-note").value })
+  }).then(function (v) {
+    window.__handoffDone = true;
+    window.__handoffText = v.prompt || "";
+    var pre = document.getElementById("handoff-md");
+    pre.style.display = "";
+    pre.textContent = window.__handoffText;
+    document.getElementById("handoff-note").disabled = true;
+    document.getElementById("handoff-hint").innerHTML =
+      "交接文档已保存：<code>" + esc(v.filePath || "") + "</code><br>" +
+      "短提示词已复制；详细内容在 wbmux 小面板「最近交接」里查看。";
+    go.disabled = false;
+    go.textContent = "再次复制提示词";
+    copyText(window.__handoffText, function () { st.textContent = "已复制 ✓"; });
+  }).catch(function (e) {
+    go.disabled = false;
+    go.textContent = "生成交接并复制提示词";
+    st.textContent = "失败：" + e.message;
+  });
+}
+
+function copyText(text, done) {
+  var fallback = function () {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); if (done) done(); } catch (e) { /* ignore */ }
+    document.body.removeChild(ta);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { if (done) done(); }).catch(fallback);
+  } else {
+    fallback();
+  }
+}
+
+document.getElementById("handoff-go").onclick = submitHandoff;
+document.getElementById("handoff-close").onclick = function () {
+  document.getElementById("handoff-mask").classList.remove("open");
+};
+document.getElementById("handoff-mask").onclick = function (e) {
+  if (e.target === this) this.classList.remove("open");
+};
+document.getElementById("cleanPicked").onclick = loadPickPlan;
 
 document.getElementById("clean").onclick = loadCleanPlan;
 ["q", "vendor", "onlyCand"].forEach(function (id) {

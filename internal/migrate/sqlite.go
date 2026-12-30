@@ -65,20 +65,33 @@ type Row struct {
 // 三个路径必须来自**同一处安装**：Electron 主程序与 better_sqlite3.node
 // 是同一次构建的产物，ABI 必须匹配。混用两处安装（版本可能不同）会直接崩，
 // 而崩溃发生在子进程里，报错信息未必传得回来。
+//
+// WorkBuddy 5.13+ 的安装里不再带 better-sqlite3（客户端改用 Node 22 内置的
+// node:sqlite）。这时 libPath/nativeBinding 为空、nodeSQLite 为 true，脚本
+// 走 require('node:sqlite').DatabaseSync——只需要客户端主程序（Electron 的
+// Node 模式）这一个路径。
 type runtimePaths struct {
 	exe           string
 	libPath       string
 	nativeBinding string
+	nodeSQLite    bool
 }
 
 func (rt runtimePaths) usable() bool {
-	return rt.exe != "" && rt.libPath != "" && rt.nativeBinding != ""
+	if rt.exe == "" {
+		return false
+	}
+	if rt.nodeSQLite {
+		return true
+	}
+	return rt.libPath != "" && rt.nativeBinding != ""
 }
 
-// detectRuntime 找一处自带 better-sqlite3 的安装。
+// detectRuntime 找一处可用的客户端运行时。
 //
-// 优先用目标档位的安装（与目标数据库同一次构建最稳妥），
-// 找不到再退到另一档位——这正是"只有一份安装"场景下的常态。
+// 优先用自带 better-sqlite3 的安装（老版本客户端，与目标数据库同一次构建
+// 最稳妥）；没有就回退到任意已安装客户端的 node:sqlite（5.13+ 的形态）。
+// 优先目标档位，找不到再退到另一档位——这正是"只有一份安装"场景下的常态。
 func detectRuntime(probe *variant.Probe, prefer variant.ID) (runtimePaths, error) {
 	order := []variant.ID{prefer}
 	if other, err := prefer.Other(); err == nil {
@@ -86,6 +99,7 @@ func detectRuntime(probe *variant.Probe, prefer variant.ID) (runtimePaths, error
 	}
 
 	var tried []string
+	var fallback runtimePaths
 	for _, id := range order {
 		inst := probe.Detect(id, "")
 		if !inst.Found {
@@ -96,7 +110,14 @@ func detectRuntime(probe *variant.Probe, prefer variant.ID) (runtimePaths, error
 		if probe.Exists(rt.exe) && probe.Exists(rt.libPath) && probe.Exists(rt.nativeBinding) {
 			return rt, nil
 		}
+		// 5.13+：没有 better-sqlite3，但有主程序就能用 node:sqlite。
+		if fallback.exe == "" && probe.Exists(inst.Executable) {
+			fallback = runtimePaths{exe: inst.Executable, nodeSQLite: true}
+		}
 		tried = append(tried, string(id)+": 安装内缺少 better-sqlite3")
+	}
+	if fallback.exe != "" {
+		return fallback, nil
 	}
 	return runtimePaths{}, fmt.Errorf("找不到可读写数据库的客户端安装（%s）", strings.Join(tried, "；"))
 }
@@ -156,7 +177,7 @@ type sqliteResult struct {
 // runSQLite 通过客户端自带的 Electron 在 Node 模式下执行一次数据库操作。
 func runSQLite(rt runtimePaths, spec sqliteSpec) (sqliteResult, error) {
 	if !rt.usable() {
-		return sqliteResult{}, errors.New("客户端缺少可用的 better-sqlite3，无法读写数据库")
+		return sqliteResult{}, errors.New("客户端缺少可用的数据库运行时（better-sqlite3 或 node:sqlite），无法读写数据库")
 	}
 
 	raw, err := json.Marshal(spec)

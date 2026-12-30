@@ -3,6 +3,7 @@ package sessions
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 
 	"github.com/HMuSeaB/wbmux/internal/migrate"
 	"github.com/HMuSeaB/wbmux/internal/variant"
@@ -56,6 +57,9 @@ func scanWB(probe *variant.Probe, id variant.ID, vendor Vendor) ([]Session, []st
 		return nil, warns, fmt.Errorf("数据库读取失败")
 	}
 	usedByID := wbUsageByID(probe, id, dbPath, vendor.Label())
+	// 正文索引只建一次：正文文件是 projects/<slug>/<id>.jsonl，目录名不可猜，
+	// 逐条 Walk 会变成几百次目录遍历（见 wbBodyIndex）。
+	bodies := wbBodyIndex(probe.DataDir(id))
 	out := make([]Session, 0, len(rows))
 	for _, r := range rows {
 		s := Session{
@@ -67,6 +71,16 @@ func scanWB(probe *variant.Probe, id variant.ID, vendor Vendor) ([]Session, []st
 			UpdatedMs:  mapMs(r, "updated_at"),
 			Kind:       mapStr(r, "status"),
 			Credits:    usedByID[mapStr(r, "id")],
+		}
+		// 正文文件大小与体量画像（上下文峰值/媒体/行数）。
+		// 找不到正文不算错：云会话或残留行本来就可能没有本地 jsonl，
+		// 此时 SizeBytes 保持 0、Health 为 nil（界面不显示徽章、不自动勾选）。
+		if p, ok := bodies[s.ID]; ok {
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				s.SizeBytes = fi.Size()
+				h := scanWBHealth(p, fi.Size())
+				s.Health = &h
+			}
 		}
 		if mapInt(r, "is_playground") == 1 {
 			s.Kind = "playground"

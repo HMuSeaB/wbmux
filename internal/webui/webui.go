@@ -427,6 +427,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/api/sessions", s.guard(s.handleSessionsAPI))
 	mux.HandleFunc("/api/sessions/clean", s.guard(s.handleSessionsClean))
 	mux.HandleFunc("/api/sessions/clean/rows", s.guard(s.handleSessionsCleanRows))
+	mux.HandleFunc("/api/sessions/clean/pick", s.guard(s.handleSessionsPickClean))
+	mux.HandleFunc("/api/sessions/handoff", s.guard(s.handleSessionsHandoff))
+	mux.HandleFunc("/api/embed/handoffs", s.guard(s.handleEmbedHandoffs))
+	mux.HandleFunc("/api/embed/handoff", s.guard(s.handleEmbedHandoff))
+	mux.HandleFunc("/api/embed/current", s.guard(s.handleEmbedCurrent))
 	mux.HandleFunc("/api/sessions/export", s.guard(s.handleSessionsExport))
 	// 存储清理：盘点与"缓存类"回收，与 /api/sessions/* 分开——
 	// 那边动的是对话本身（不可逆），这边只动备份/日志（进回收站）。

@@ -110,8 +110,14 @@ type Session struct {
 	// Rank 是项目内按更新时间倒序的名次，1 起始。候选规则用它做保底。
 	Rank int `json:"rank"`
 	// Candidate 是清理候选标记。见包注释"项目保底"：只标记，不动手。
-	Candidate bool   `json:"candidate"`
-	Source    Source `json:"source"`
+	Candidate bool `json:"candidate"`
+	// Health 是 WB 会话正文的体量画像（上下文峰值/媒体/大文件），其它源为 nil。
+	Health *Health `json:"health,omitempty"`
+	// AutoPick 是清理页的默认勾选标记：候选、大上下文、媒体多、超大文件
+	// 之一命中，且不在项目保底名次与 24 小时保护窗口内。见 autoPickSession。
+	// 它只是界面初始勾选，不是自动执行。
+	AutoPick bool   `json:"autoPick,omitempty"`
+	Source   Source `json:"source"`
 }
 
 // Project 是归组后的项目摘要。
@@ -135,6 +141,10 @@ type Project struct {
 
 // Index 是一次扫描的完整结果。
 type Index struct {
+	// Schema 是索引缓存的格式版本。旧版缓存（没有 Health/AutoPick 字段）
+	// 读进来会全是零值，界面就没有徽章、也不自动勾选——所以版本不符直接
+	// 当没有缓存，重扫一次。
+	Schema      int       `json:"schema,omitempty"`
 	GeneratedAt int64     `json:"generatedAt"`
 	KeepDays    int       `json:"keepDays"`
 	KeepPerProj int       `json:"keepPerProject"`
@@ -146,6 +156,9 @@ type Index struct {
 	// 缓存说明不往那儿混——否则每次秒开都挂着一条黄色警告。
 	Cached bool `json:"cached,omitempty"`
 }
+
+// cacheSchema 是索引缓存格式版本：2 = 带 Health 画像与 AutoPick 勾选标记。
+const cacheSchema = 2
 
 // Options 控制一次扫描。
 type Options struct {
@@ -239,6 +252,7 @@ func buildIndex(all []Session, warnings []string, opts Options, generatedAt int6
 	})
 
 	cutoff := time.Now().Add(-time.Duration(opts.KeepDays) * 24 * time.Hour).UnixMilli()
+	nowMs := time.Now().UnixMilli()
 	byProject := map[string]*Project{}
 	var order []string
 	lastProject := ""
@@ -255,6 +269,8 @@ func buildIndex(all []Session, warnings []string, opts Options, generatedAt int6
 		s.Rank = rank
 		// 候选 = 超期 且 名次在保底之外。两个条件都硬性，见包注释。
 		s.Candidate = s.UpdatedMs < cutoff && rank > opts.KeepPerProject
+		// 默认勾选在候选/健康画像算完之后定（保护窗口按"现在"算，不用缓存时间）。
+		s.AutoPick = autoPickSession(s, opts.KeepPerProject, nowMs)
 		p := byProject[s.Project]
 		p.Count++
 		p.Vendors[s.Vendor]++
@@ -292,6 +308,7 @@ func buildIndex(all []Session, warnings []string, opts Options, generatedAt int6
 	// 这正是"不至于清到零"的机制本身，不需要额外修正。
 
 	return &Index{
+		Schema:      cacheSchema,
 		GeneratedAt: generatedAt,
 		KeepDays:    opts.KeepDays,
 		KeepPerProj: opts.KeepPerProject,
@@ -353,6 +370,10 @@ func loadCacheSessions() []Session {
 	}
 	var idx Index
 	if json.Unmarshal(raw, &idx) != nil || len(idx.Sessions) == 0 {
+		return nil
+	}
+	// 旧格式缓存（schema < cacheSchema）：没有 Health/AutoPick，重扫。
+	if idx.Schema < cacheSchema {
 		return nil
 	}
 	cachedGeneratedAt = idx.GeneratedAt

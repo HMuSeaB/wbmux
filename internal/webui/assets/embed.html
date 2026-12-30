@@ -90,6 +90,49 @@
   .r-model { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-1); }
   .r-meta { flex: none; color: var(--ink-3); font-size: 10.5px; font-family: Consolas, monospace; }
   .recent-empty { color: var(--ink-3); font-size: 11px; }
+  /* 最近交接：小面板承载交接文档的"过多内容"（会话中心只复制短提示词） */
+  .handoff-item { padding: 5px 0; border-bottom: 1px solid var(--border); cursor: pointer; min-width: 0; }
+  .handoff-item:last-child { border-bottom: none; }
+  .handoff-item:hover .t { color: var(--brand); }
+  .handoff-item .t { font-size: 11.5px; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .handoff-item .m { font-size: 10.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .handoff-view { margin-top: 8px; padding: 8px 9px; max-height: 240px; overflow: auto; background: rgba(0,0,0,0.22);
+                  border: 1px solid var(--border); border-radius: 6px; white-space: pre-wrap; word-break: break-word;
+                  font: 11px/1.6 "Cascadia Code", Consolas, monospace; color: var(--ink-1); }
+  .handoff-view::-webkit-scrollbar { width: 5px; }
+  .handoff-view::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 3px; }
+  .handoff-cur { margin-bottom: 8px; }
+  .hc-line { display: flex; align-items: center; gap: 6px; font-size: 11.5px; min-width: 0; margin-bottom: 6px; }
+  .hc-label { color: var(--ink-3); font-size: 10.5px; flex: none; }
+  .hc-title { color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .handoff-btn { width: 100%; background: var(--brand); color: #1F1E1D; border: none; border-radius: 7px;
+                 padding: 6px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .handoff-btn:hover { filter: brightness(1.08); }
+  .handoff-btn:disabled { opacity: .55; cursor: wait; }
+  .handoff-sep { font-size: 10.5px; color: var(--ink-3); margin: 8px 0 4px; }
+  /* 项目清理：只清当前对话所属项目的会话（默认勾选 autoPick；当前对话锁定不可选） */
+  .pc-proj { font-size: 11.5px; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pc-stat { font-size: 10.5px; color: var(--ink-3); margin-top: 1px; }
+  .pc-list { margin-top: 8px; max-height: 190px; overflow: auto; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  .pc-list::-webkit-scrollbar { width: 5px; }
+  .pc-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 3px; }
+  .pc-row { display: flex; align-items: flex-start; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .pc-row:last-child { border-bottom: none; }
+  .pc-row input { margin-top: 2px; accent-color: var(--brand); flex: none; }
+  .pc-row .pc-main { flex: 1; min-width: 0; }
+  .pc-row .pc-title { font-size: 11.5px; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pc-row .pc-meta { font-size: 10.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pc-row.cur .pc-title { color: var(--ink-3); }
+  .pc-actions { margin-top: 8px; display: flex; gap: 6px; }
+  .pc-actions button { flex: 1; }
+  .pc-btn2 { background: transparent; color: var(--ink-1); border: 1px solid var(--border); border-radius: 7px;
+             padding: 6px 10px; font-size: 12px; cursor: pointer; }
+  .pc-btn2:hover { border-color: var(--brand); color: var(--brand); }
+  .pc-preview { margin-top: 8px; font-size: 11px; color: var(--ink-1); line-height: 1.55; }
+  .pc-preview ul { margin: 4px 0 6px; padding-left: 16px; }
+  .pc-warn { color: var(--warn); }
+  .pc-bad { color: var(--bad); }
+  .pc-ok { color: var(--ok); }
   .client-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
   .client-row .name { color: var(--ink-1); }
   .client-row .pid { color: var(--ink-3); font-size: 10.5px; font-family: Consolas, monospace; }
@@ -382,6 +425,30 @@
   </div>
 </div>
 
+<details class="card" id="projclean-card">
+  <summary class="card-title">项目清理 <span id="pc-count"></span></summary>
+  <div class="pc-head">
+    <div class="pc-proj" id="pc-proj">展开后识别当前对话所属项目…</div>
+    <div class="pc-stat" id="pc-stat"></div>
+  </div>
+  <div id="pc-list" class="pc-list"><div class="recent-empty">展开后加载…</div></div>
+  <div class="pc-actions">
+    <button class="handoff-btn" id="pc-preview-btn" disabled>预演清理已选</button>
+  </div>
+  <div id="pc-preview" class="pc-preview" style="display:none"></div>
+</details>
+
+<details class="card" id="handoff-card">
+  <summary class="card-title">会话交接 <span id="handoff-count"></span></summary>
+  <div class="handoff-cur" id="handoff-cur">
+    <div class="hc-line"><span class="hc-label">当前对话</span><span class="hc-title" id="handoff-cur-title">识别中…</span></div>
+    <button class="handoff-btn" id="handoff-cur-btn">交接当前对话并复制提示词</button>
+  </div>
+  <div class="handoff-sep">最近交接（点一条看内容）</div>
+  <div id="handoff-list"><div class="recent-empty">加载中…</div></div>
+  <pre class="handoff-view" id="handoff-view" style="display:none"></pre>
+</details>
+
 <details class="card">
   <summary class="card-title">本机端点（点击展开复制）</summary>
   <div class="ep-label">OpenAI 兼容 Base URL</div>
@@ -457,21 +524,317 @@
   // 客户端状态是分钟级变化的数据，15 秒一轮足够；弹层藏起来（display:none
   // 的 iframe 在后台标签页里）时两路轮询都停掉，切回来立刻拉一次。
   // stats 失败时退避 5s → 15s → 30s，成功即复位到 5s。
-  var statsTimer = null, clientsTimer = null, statsFails = 0;
+  var statsTimer = null, clientsTimer = null, handoffTimer = null, statsFails = 0;
   var statsBackoff = [5000, 15000, 30000];
   function scheduleStats(delay) {
     clearTimeout(statsTimer);
     statsTimer = setTimeout(function () { loadStats(); }, delay);
   }
+
+  // ---------- 会话交接 ----------
+  // 会话中心只复制短提示词；完整交接文档落盘在 ~/.wbmux/handoffs/，
+  // 这里列出最近几条，点开在面板里看内容（长记录不塞进新会话提示词）。
+  // "当前对话"由后端按 WB 会话 jsonl 的最近写入时间自动识别，点按钮即可
+  // 一键交接当前正在聊的对话，不必回会话中心找。
+  function fmtHandoffTime(ms) {
+    if (!ms) return "";
+    var d = new Date(ms);
+    function p(n) { return (n < 10 ? "0" : "") + n; }
+    return p(d.getMonth() + 1) + "/" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function copyText(text, done) {
+    var fallback = function () {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); if (done) done(); } catch (e) { /* ignore */ }
+      ta.remove();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { if (done) done(); }).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+  // ---------- 项目清理 ----------
+  // 只清"当前对话所属项目"的会话（用户：想专门清理 wbmux 项目的会话）。
+  // 列表来自 /api/sessions，默认勾选 autoPick（大上下文/媒体多/超大/候选），
+  // 当前对话本身锁定不可勾；先预演（dryRun），再确认执行（备份 db + 正文进回收站）。
+  var pcState = { project: "", label: "", sessions: [], picked: {}, currentId: "", loaded: false };
+
+  function pcEsc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function pcNorm(p) {
+    p = String(p || "").trim().replace(/\\/g, "/");
+    while (p.length > 3 && p.charAt(p.length - 1) === "/") p = p.slice(0, -1);
+    return p.toLowerCase();
+  }
+  function pcKey(s) { return s.vendor + "|" + s.id; }
+  function pcBytes(n) {
+    if (!n) return "0B";
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
+    if (n >= 1024) return Math.round(n / 1024) + "K";
+    return n + "B";
+  }
+  function pcRowDeletable(s) {
+    return s.vendor === "wb-cn" || s.vendor === "wb-intl" || s.vendor === "zcode";
+  }
+  function pcPickedRefs() {
+    return Object.keys(pcState.picked).map(function (k) {
+      var i = k.indexOf("|");
+      return { vendor: k.slice(0, i), id: k.slice(i + 1) };
+    });
+  }
+  function pcRender() {
+    var projEl = document.getElementById("pc-proj");
+    var statEl = document.getElementById("pc-stat");
+    var cntEl = document.getElementById("pc-count");
+    var listEl = document.getElementById("pc-list");
+    var btn = document.getElementById("pc-preview-btn");
+    var picked = Object.keys(pcState.picked);
+    var pickedBytes = 0;
+    var totalBytes = 0;
+    pcState.sessions.forEach(function (s) {
+      totalBytes += (s.sizeBytes || 0);
+      if (pcState.picked[pcKey(s)]) pickedBytes += (s.sizeBytes || 0);
+    });
+    if (!pcState.project) {
+      projEl.textContent = "未识别到当前对话所属项目";
+      projEl.title = "";
+      statEl.textContent = "";
+      cntEl.textContent = "";
+      listEl.innerHTML = '<div class="recent-empty">先在 WorkBuddy 里打开一个会话再回来</div>';
+      btn.disabled = true;
+      btn.textContent = "预演清理已选";
+      return;
+    }
+    projEl.textContent = pcState.label || pcState.project;
+    projEl.title = pcState.label || pcState.project;
+    statEl.textContent = pcState.sessions.length + " 条会话 · " + pcBytes(totalBytes) +
+      " · 已选 " + picked.length + " 条（" + pcBytes(pickedBytes) + "）";
+    cntEl.textContent = "（" + pcState.sessions.length + "）";
+    listEl.innerHTML = "";
+    pcState.sessions.forEach(function (s) {
+      var key = pcKey(s);
+      var isCur = pcState.currentId && s.id === pcState.currentId;
+      var canPick = pcRowDeletable(s) && !isCur;
+      var row = document.createElement("label");
+      row.className = "pc-row" + (isCur ? " cur" : "");
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.disabled = !canPick;
+      cb.checked = !!pcState.picked[key];
+      cb.onchange = function () {
+        if (cb.checked) pcState.picked[key] = true; else delete pcState.picked[key];
+        var pv = document.getElementById("pc-preview");
+        pv.style.display = "none";
+        pcRender();
+      };
+      var main = document.createElement("div");
+      main.className = "pc-main";
+      var title = document.createElement("div");
+      title.className = "pc-title";
+      title.textContent = (s.title || "(无标题)") + (isCur ? "（当前对话，不可清理）" : "");
+      title.title = s.title || "";
+      var meta = document.createElement("div");
+      meta.className = "pc-meta";
+      var tags = [];
+      var h = s.health || {};
+      if (h.bigContext) tags.push("大上下文 " + Math.round((h.maxContextTokens || 0) / 1000) + "k");
+      if (h.mediaHeavy) tags.push("媒体 " + (h.images || 0) + " 张");
+      if (h.hugeFile) tags.push("正文大");
+      if (s.candidate) tags.push("超期候选");
+      if (s.autoPick) tags.push("自动勾选");
+      meta.textContent = pcBytes(s.sizeBytes || 0) + (tags.length ? " · " + tags.join(" · ") : "");
+      main.appendChild(title);
+      main.appendChild(meta);
+      row.appendChild(cb);
+      row.appendChild(main);
+      listEl.appendChild(row);
+    });
+    btn.disabled = picked.length === 0;
+    btn.textContent = "预演清理已选（" + picked.length + " 条）";
+  }
+  function loadProjectClean(force) {
+    if (pcState.loaded && !force) return;
+    var listEl = document.getElementById("pc-list");
+    listEl.innerHTML = '<div class="recent-empty">加载中…</div>';
+    api("/api/sessions?days=30&keep=1").then(function (idx) {
+      return api("/api/embed/current").then(function (cur) {
+        pcState.loaded = true;
+        pcState.currentId = (cur && cur.detected) ? cur.id : "";
+        pcState.label = (cur && cur.detected) ? (cur.project || "") : "";
+        pcState.project = pcNorm(pcState.label);
+        pcState.sessions = (idx.sessions || []).filter(function (s) { return s.project === pcState.project; });
+        pcState.sessions.sort(function (a, b) { return (b.sizeBytes || 0) - (a.sizeBytes || 0); });
+        pcState.picked = {};
+        pcState.sessions.forEach(function (s) {
+          if (s.autoPick && pcRowDeletable(s) && s.id !== pcState.currentId) pcState.picked[pcKey(s)] = true;
+        });
+        var pv = document.getElementById("pc-preview");
+        pv.style.display = "none";
+        pv.innerHTML = "";
+        pcRender();
+      });
+    }).catch(function (e) {
+      listEl.innerHTML = '<div class="recent-empty">加载失败：' + pcEsc(e.message) + "</div>";
+    });
+  }
+  function pcPreview() {
+    var refs = pcPickedRefs();
+    if (!refs.length) return;
+    var box = document.getElementById("pc-preview");
+    var btn = document.getElementById("pc-preview-btn");
+    btn.disabled = true;
+    btn.textContent = "核对中…";
+    post("/api/sessions/clean/pick?days=30&keep=1", { picks: refs, dryRun: true }).then(function (v) {
+      var targets = v.targets || [];
+      var refused = v.refused || [];
+      var html = "<div>将清理 <b>" + targets.length + "</b> 条，正文约 <b>" + pcBytes(v.totalBodyBytes || 0) + "</b>。" +
+        (refused.length ? " <span class='pc-warn'>" + refused.length + " 条不能清理</span>" : "") + "</div>";
+      html += "<div class='pc-warn'>库行删除不可逆（执行前自动备份 workbuddy.db）；正文/产物进回收站可恢复。建议先退出 WorkBuddy。</div>";
+      if (refused.length) {
+        html += "<ul>" + refused.slice(0, 5).map(function (r) {
+          return "<li>" + pcEsc(r.reason) + "（" + pcEsc((r.id || "").slice(0, 8)) + "）</li>";
+        }).join("") + "</ul>";
+      }
+      html += "<div class='pc-actions'><button class='handoff-btn' id='pc-go'>确认清理 " + targets.length + " 条</button>" +
+        "<button class='pc-btn2' id='pc-cancel'>取消</button></div>";
+      box.innerHTML = html;
+      box.style.display = "";
+      document.getElementById("pc-cancel").onclick = function () {
+        box.style.display = "none";
+        btn.disabled = false;
+        btn.textContent = "预演清理已选（" + refs.length + " 条）";
+      };
+      document.getElementById("pc-go").onclick = function () { pcExecute(this); };
+      btn.disabled = false;
+      btn.textContent = "重新预演（" + refs.length + " 条）";
+    }).catch(function (e) {
+      box.innerHTML = "<div class='pc-bad'>预演失败：" + pcEsc(e.message) + "</div>";
+      box.style.display = "";
+      btn.disabled = false;
+      btn.textContent = "预演清理已选（" + refs.length + " 条）";
+    });
+  }
+  function pcExecute(go) {
+    go.disabled = true;
+    go.textContent = "清理中…";
+    var box = document.getElementById("pc-preview");
+    post("/api/sessions/clean/pick?days=30&keep=1", { picks: pcPickedRefs(), dryRun: false, confirm: true }).then(function (v) {
+      var r = v.result || {};
+      var html = "<div class='pc-ok'>已清理 " + (r.sessions || 0) + " 条会话：删库行 " + (r.rowsDeleted || 0) +
+        " 行，正文/产物移入回收站 " + (r.bodiesMoved || 0) + " 个，释放 " + pcBytes(r.freedBytes || 0) + "。</div>";
+      if ((r.failed || []).length) {
+        html += "<div class='pc-bad'>失败 " + r.failed.length + " 条：</div><ul>" +
+          r.failed.map(function (f) { return "<li>" + pcEsc(f) + "</li>"; }).join("") + "</ul>";
+        html += "<div class='pc-warn'>若提示数据库被锁：先退出 WorkBuddy，再重试。</div>";
+      }
+      html += "<div class='pc-actions'><button class='pc-btn2' id='pc-close'>知道了</button></div>";
+      box.innerHTML = html;
+      box.style.display = "";
+      document.getElementById("pc-close").onclick = function () { box.style.display = "none"; };
+      toast("已清理 " + (r.sessions || 0) + " 条会话（" + pcBytes(r.freedBytes || 0) + "）");
+      pcState.loaded = false;
+      loadProjectClean(true);
+      loadHandoffs();
+      loadCurrent();
+    }).catch(function (e) {
+      box.innerHTML = "<div class='pc-bad'>清理失败：" + pcEsc(e.message) + "</div>";
+    });
+  }
+
+  function loadCurrent() {
+    api("/api/embed/current").then(function (res) {
+      var t = document.getElementById("handoff-cur-title");
+      var btn = document.getElementById("handoff-cur-btn");
+      if (res && res.detected) {
+        t.textContent = (res.title || "(无标题)") + " · " + (res.id || "").slice(0, 8);
+        t.title = res.title || "";
+        btn.disabled = false;
+        btn.textContent = "交接当前对话并复制提示词";
+      } else {
+        t.textContent = "未检测到正在进行的对话";
+        t.title = (res && res.reason) || "";
+        btn.disabled = true;
+        btn.textContent = "没有可交接的当前对话";
+      }
+    }).catch(function () { /* 面板里失败不打扰 */ });
+  }
+  function handoffCurrent() {
+    var btn = document.getElementById("handoff-cur-btn");
+    btn.disabled = true;
+    btn.textContent = "生成中…";
+    post("/api/sessions/handoff", {}).then(function (v) {
+      copyText(v.prompt || "", function () {
+        toast("交接已生成，短提示词已复制：" + (v.fileName || ""));
+      });
+      btn.textContent = "已生成并复制 ✓";
+      loadHandoffs();
+      if (v.fileName) openHandoff(v.fileName);
+      setTimeout(function () {
+        btn.disabled = false;
+        btn.textContent = "交接当前对话并复制提示词";
+      }, 2500);
+    }).catch(function (e) {
+      toast("交接失败：" + e.message, true);
+      btn.disabled = false;
+      btn.textContent = "交接当前对话并复制提示词";
+    });
+  }
+  function loadHandoffs() {
+    api("/api/embed/handoffs").then(function (res) {
+      var items = (res && res.items) || [];
+      var box = document.getElementById("handoff-list");
+      var cnt = document.getElementById("handoff-count");
+      if (cnt) cnt.textContent = items.length ? "（" + items.length + "）" : "";
+      if (!items.length) {
+        box.innerHTML = '<div class="recent-empty">还没有交接文档（在会话中心点「交接」生成）</div>';
+        return;
+      }
+      box.innerHTML = "";
+      items.forEach(function (it) {
+        var el = document.createElement("div");
+        el.className = "handoff-item";
+        var t = document.createElement("div"); t.className = "t"; t.textContent = it.title || it.file;
+        var m = document.createElement("div"); m.className = "m";
+        m.textContent = fmtHandoffTime(it.createdAt) + " · " + it.file;
+        el.appendChild(t); el.appendChild(m);
+        el.onclick = function () { openHandoff(it.file); };
+        box.appendChild(el);
+      });
+    }).catch(function () { /* 小面板里失败不打扰，下次轮询重试 */ });
+  }
+  function openHandoff(file) {
+    api("/api/embed/handoff?file=" + encodeURIComponent(file)).then(function (res) {
+      var v = document.getElementById("handoff-view");
+      v.style.display = "";
+      v.textContent = (res && res.markdown) || "";
+      v.scrollTop = 0;
+      if (v.scrollIntoView) v.scrollIntoView({ block: "nearest" });
+    }).catch(function (e) { toast("读取交接失败：" + e.message, true); });
+  }
+
   function startPolling() {
     refreshStatus();
     clearInterval(clientsTimer);
     clientsTimer = setInterval(refreshStatus, 15000);
     loadStats();
+    loadCurrent();
+    loadHandoffs();
+    clearInterval(handoffTimer);
+    handoffTimer = setInterval(function () { loadCurrent(); loadHandoffs(); }, 30000);
   }
   function stopPolling() {
     clearTimeout(statsTimer);
     clearInterval(clientsTimer);
+    clearInterval(handoffTimer);
   }
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) stopPolling(); else startPolling();
@@ -1020,6 +1383,12 @@
       done();
     }).catch(function (e) { toast("重启失败：" + e.message, true); done(); });
   });
+
+  document.getElementById("handoff-cur-btn").addEventListener("click", handoffCurrent);
+  document.getElementById("projclean-card").addEventListener("toggle", function () {
+    if (this.open) loadProjectClean(false);
+  });
+  document.getElementById("pc-preview-btn").addEventListener("click", pcPreview);
 
   document.querySelectorAll("[data-copy]").forEach(function (btn) {
     btn.addEventListener("click", function () {

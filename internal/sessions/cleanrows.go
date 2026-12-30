@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // rowTarget 是一条"存在数据库里"的待删会话。
@@ -57,6 +58,8 @@ type RowPlan struct {
 	Targets []rowTarget `json:"targets"`
 	// TotalBody 是配着删掉的正文文件字节合计。
 	TotalBody int64 `json:"totalBodyBytes"`
+	// Refused 是点名了但不能按会话删的条目（来源不支持、找不到）。
+	Refused []RowRefusal `json:"refused,omitempty"`
 }
 
 // BuildRowPlan 从扫描结果里挑出"候选且在数据库里"的那些。
@@ -89,20 +92,7 @@ func BuildRowPlan(idx *Index) *RowPlan {
 			Title:  s.Title,
 			DBPath: s.Source.Path,
 		}
-		if s.Vendor == VendorZCode {
-			// ZCode 的正文全在库里，删这 6 张表。
-			//
-			// 顺序有意义：先删子表、最后删主表。反过来的话，主表行没了、
-			// 子表还在（虽然外键多半不强制），中途失败会留下孤儿正文。
-			t.Tables = []rowTable{
-				{"part", "session_id"},
-				{"message", "session_id"},
-				{"todo", "session_id"},
-				{"session_entry", "session_id"},
-				{"session_input", "session_id"},
-				{"session", "id"},
-			}
-		}
+		t.Tables = rowTablesFor(s.Vendor)
 		plan.Targets = append(plan.Targets, t)
 	}
 
@@ -110,6 +100,138 @@ func BuildRowPlan(idx *Index) *RowPlan {
 		return plan.Targets[i].ID < plan.Targets[j].ID
 	})
 	return plan
+}
+
+// rowTablesFor 返回某一家删库行要动的表（子表在前、主表在后）。
+//
+// WB（workbuddy.db）以前是空清单——旧逻辑只移正文文件不删库行，结果
+// 正文进了回收站、侧栏里还留着一条点开空白的会话。现在补全：
+//
+//	session_usage_credit / session_turn_interruptions / session_model_switch_events
+//	    → 挂在 session_id 上的子表
+//	session_usage
+//	    → 每会话计费
+//	sessions
+//	    → 主表（最后删）
+//
+// 每张表都实测存在于本机 workbuddy.db（2026-12-30）。删行走 sqlite.js 的
+// delete 模式：白名单 + 等值 WHERE + 整批事务。
+func rowTablesFor(v Vendor) []rowTable {
+	switch v {
+	case VendorZCode:
+		// ZCode 的正文全在库里，删这 6 张表。
+		//
+		// 顺序有意义：先删子表、最后删主表。反过来的话，主表行没了、
+		// 子表还在（虽然外键多半不强制），中途失败会留下孤儿正文。
+		return []rowTable{
+			{"part", "session_id"},
+			{"message", "session_id"},
+			{"todo", "session_id"},
+			{"session_entry", "session_id"},
+			{"session_input", "session_id"},
+			{"session", "id"},
+		}
+	case VendorWBCN, VendorWBIntl:
+		return []rowTable{
+			{"session_usage_credit", "session_id"},
+			{"session_turn_interruptions", "session_id"},
+			{"session_model_switch_events", "session_id"},
+			{"session_usage", "session_id"},
+			{"sessions", "id"},
+		}
+	}
+	return nil
+}
+
+// rowDeletable 说明某一家是否支持"删库行 + 移正文"。
+func rowDeletable(v Vendor) bool {
+	return len(rowTablesFor(v)) > 0
+}
+
+// PickRef 是用户在界面上勾选的一条会话（id + 来源）。
+//
+// 带 vendor 是为了区分跨源同 id 的两条会话：实测 83fea930 同时存在于
+// wb-cn 与 wb-intl（迁移/双装留下的副本），只按 id 会一次删掉两边。
+type PickRef struct {
+	ID     string `json:"id"`
+	Vendor Vendor `json:"vendor,omitempty"`
+}
+
+// BuildRowPlanForIDs 从扫描结果里挑出**用户点名**要清理的会话（只按 id）。
+//
+// 兼容只给 id 的调用方；精确到来源用 BuildRowPlanForPicks。
+func BuildRowPlanForIDs(idx *Index, ids []string) *RowPlan {
+	picks := make([]PickRef, 0, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			picks = append(picks, PickRef{ID: id})
+		}
+	}
+	return BuildRowPlanForPicks(idx, picks)
+}
+
+// BuildRowPlanForPicks 从扫描结果里挑出**用户点名**要清理的会话。
+//
+// 与 BuildRowPlan 的区别：不要求 Candidate（用户可能勾选了一个没超期的
+// 大上下文会话——那正是这个功能的主要用途），只认 picks；但同样只放行
+// 已实现行删除的厂商（WB 双档、ZCode），其余记进 Refused 而不是假装删了。
+// Vendor 为空表示不限来源（兼容纯 ids 调用）；非空则精确匹配。
+func BuildRowPlanForPicks(idx *Index, picks []PickRef) *RowPlan {
+	plan := &RowPlan{}
+	if idx == nil || len(picks) == 0 {
+		return plan
+	}
+	type key struct {
+		id     string
+		vendor Vendor
+	}
+	want := map[key]bool{}
+	wantAny := map[string]bool{}
+	for _, p := range picks {
+		id := strings.TrimSpace(p.ID)
+		if id == "" {
+			continue
+		}
+		if p.Vendor == "" {
+			wantAny[id] = true
+		} else {
+			want[key{id, p.Vendor}] = true
+		}
+	}
+	for _, s := range idx.Sessions {
+		if !(want[key{s.ID, s.Vendor}] || wantAny[s.ID]) {
+			continue
+		}
+		if !rowDeletable(s.Vendor) {
+			plan.Refused = append(plan.Refused, RowRefusal{
+				ID:     s.ID,
+				Vendor: s.Vendor,
+				Reason: "这个来源暂不支持按会话删除（正文结构不同，还没实现）",
+			})
+			continue
+		}
+		plan.Targets = append(plan.Targets, rowTarget{
+			ID:     s.ID,
+			Vendor: s.Vendor,
+			Title:  s.Title,
+			DBPath: s.Source.Path,
+			Tables: rowTablesFor(s.Vendor),
+		})
+	}
+	sort.Slice(plan.Targets, func(i, j int) bool {
+		if plan.Targets[i].Vendor != plan.Targets[j].Vendor {
+			return plan.Targets[i].Vendor < plan.Targets[j].Vendor
+		}
+		return plan.Targets[i].ID < plan.Targets[j].ID
+	})
+	return plan
+}
+
+// RowRefusal 是一条被拒绝的勾选项（来源不支持 / 找不到）。
+type RowRefusal struct {
+	ID     string `json:"id"`
+	Vendor Vendor `json:"vendor,omitempty"`
+	Reason string `json:"reason"`
 }
 
 // FindBodyFiles 找出 WB 这类"库行 + 独立文件"的正文文件。
@@ -180,14 +302,26 @@ func CleanRows(plan *RowPlan, deps RowCleanDeps, opts CleanOptions) (RowCleanRes
 		trash = moveToTrash
 	}
 
+	// 正文索引按来源惰性建一次：逐条 FindBodyFiles 是 N 次整树遍历。
+	bodyMaps := map[Vendor]map[string]string{}
 	for _, t := range plan.Targets {
 		// 1) 先处理正文文件（WB 那种）。ZCode 的 BodyPath 为空，跳过。
 		var bodies []string
 		if t.BodyPath != "" {
 			bodies = []string{t.BodyPath}
 		} else if dir := deps.dataDirOf(t.Vendor); dir != "" {
-			bodies = FindBodyFiles(dir, t.ID)
+			m, ok := bodyMaps[t.Vendor]
+			if !ok {
+				m = wbBodyIndex(dir)
+				bodyMaps[t.Vendor] = m
+			}
+			if p := m[t.ID]; p != "" {
+				bodies = []string{p}
+			}
 		}
+		// 同一目录下属于这条会话的其它产物（file-rollback.ndjson、meta.json）
+		// 一并移走：只移 jsonl 的话，它们会变成谁也认不出的孤儿文件。
+		bodies = append(bodies, siblingArtifacts(bodies, t.ID)...)
 
 		if !opts.DryRun {
 			for _, b := range bodies {
@@ -246,6 +380,41 @@ func CleanRows(plan *RowPlan, deps RowCleanDeps, opts CleanOptions) (RowCleanRes
 	next:
 	}
 	return res, nil
+}
+
+// siblingArtifacts 列出与正文同目录、同属这一条会话的其它文件：
+// `<id>.file-rollback.ndjson`、`<id>.meta.json` 等（精确前缀 `<id>.`，
+// 不会误伤 id 前缀相同的另一条会话）。
+func siblingArtifacts(bodies []string, id string) []string {
+	seen := map[string]bool{}
+	for _, b := range bodies {
+		seen[b] = true
+	}
+	var out []string
+	dirs := map[string]bool{}
+	for _, b := range bodies {
+		dirs[filepath.Dir(b)] = true
+	}
+	prefix := id + "."
+	for dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // dataDirOf 取某个厂商的数据目录。

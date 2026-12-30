@@ -45,6 +45,71 @@ function fail(msg) {
   process.exit(1);
 }
 
+// openDatabase 打开数据库：优先 better-sqlite3，不可用时回退 node:sqlite。
+//
+// WorkBuddy 5.13+ 的安装里已经不带 better-sqlite3（app.asar 里搜不到，
+// 客户端自己改用 Node 22 内置的 node:sqlite）。所以这里两套都支持：
+//
+//	spec.libPath 非空且能加载  → better-sqlite3（老版本客户端）
+//	否则                        → require('node:sqlite').DatabaseSync
+//
+// node:sqlite 的 API 与 better-sqlite3 基本同形（prepare/all/get/run/exec），
+// 缺的只有 db.transaction()，这里补一个用 BEGIN IMMEDIATE/COMMIT/ROLLBACK
+// 实现的等价包装，让上面各模式一行都不用改。
+function openDatabase(spec) {
+  let Database = null;
+  if (spec.libPath) {
+    try {
+      Database = require(spec.libPath);
+    } catch (e) {
+      // 加载失败（安装里没有 / ABI 不匹配）→ 回退 node:sqlite
+      Database = null;
+    }
+  }
+
+  const readOnly = spec.mode === 'read' || spec.mode === 'query';
+
+  if (Database) {
+    const options = { nativeBinding: spec.nativeBinding, timeout: 5000 };
+    // 读的时候开只读：搬运的读取阶段绝不该有机会改动来源端。
+    // query 同样开只读——它接收任意 SQL，更要靠这一层兜底。
+    if (readOnly) options.readonly = true;
+    // query 默认开 immutable（跳过 WAL，客户端开着也能读，见下方长注释）。
+    if (spec.mode === 'query' && spec.live !== true) options.immutable = true;
+    return new Database(spec.dbPath, options);
+  }
+
+  let DatabaseSync;
+  try {
+    DatabaseSync = require('node:sqlite').DatabaseSync;
+  } catch (e) {
+    throw new Error('加载 better-sqlite3 失败，且当前客户端不支持 node:sqlite：' + e.message);
+  }
+  const options = {};
+  if (readOnly) options.readOnly = true;
+  // timeout 是 busy timeout（毫秒），较老的 Node 22 可能不认，忽略即可。
+  try { options.timeout = 5000; } catch (_) { /* ignore */ }
+  const db = new DatabaseSync(spec.dbPath, options);
+
+  if (typeof db.transaction !== 'function') {
+    db.transaction = function (fn) {
+      return function () {
+        const args = Array.prototype.slice.call(arguments);
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const r = fn.apply(null, args);
+          db.exec('COMMIT');
+          return r;
+        } catch (e) {
+          try { db.exec('ROLLBACK'); } catch (_) { /* ignore */ }
+          throw e;
+        }
+      };
+    };
+  }
+  return db;
+}
+
 function main() {
   const specPath = process.argv[2];
   if (!specPath) return fail('缺少 spec 参数');
@@ -56,39 +121,9 @@ function main() {
     return fail('读取 spec 失败：' + e.message);
   }
 
-  let Database;
-  try {
-    Database = require(spec.libPath);
-  } catch (e) {
-    return fail('加载 better-sqlite3 失败：' + e.message);
-  }
-
-  const options = { nativeBinding: spec.nativeBinding, timeout: 5000 };
-  // 读的时候开只读：搬运的读取阶段绝不该有机会改动来源端。
-  // query 同样开只读——它接收任意 SQL，更要靠这一层兜底。
-  if (spec.mode === 'read' || spec.mode === 'query') options.readonly = true;
-
-  // query 默认开 immutable。
-  //
-  // 光 readonly 不够：它仍然会去碰数据库旁边的 `-wal` / `-shm`，
-  // 而客户端正在跑时会占着这两个文件，结果就是
-  // "unable to open database file"——实测宿主档位必失败，另一档位正常。
-  //
-  // immutable 告诉 SQLite「这个库不会变」，完全跳过 WAL 文件，
-  // 于是客户端开着也能读。代价是拿到的是略微陈旧的快照（还没从 WAL
-  // 落到主库的部分看不到）——对看仪表盘完全够用。
-  //
-  // spec.live === true 时跳过 immutable：读的是"含 WAL 的实时快照"。
-  // 会话中心要读 ZCode 的库——它的客户端常驻，最近会话长期躺在 WAL
-  // 里没 checkpoint（2026-09-28 实测：immutable 只见到 2/26 条），
-  // 陈旧快照对"列历史"是硬伤。live 需要 -shm 可用，正在运行的客户端
-  // 自己维护着它；客户端关了也能由可写目录重建。真失败时调用方
-  // （internal/sessions 的 queryLive）自己退回 immutable。
-  if (spec.mode === 'query' && spec.live !== true) options.immutable = true;
-
   let db;
   try {
-    db = new Database(spec.dbPath, options);
+    db = openDatabase(spec);
   } catch (e) {
     return fail('打开数据库失败：' + e.message);
   }
