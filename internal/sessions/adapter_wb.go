@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/HMuSeaB/wbmux/internal/migrate"
 	"github.com/HMuSeaB/wbmux/internal/variant"
@@ -54,7 +55,10 @@ func scanWB(probe *variant.Probe, id variant.ID, vendor Vendor) ([]Session, []st
 	dbPath := probe.DataDir(id) + "\\workbuddy.db"
 	rows, warns := queryLive(probe, id, dbPath, wbQuery, vendor.Label())
 	if rows == nil {
-		return nil, warns, fmt.Errorf("数据库读取失败")
+		if detail := strings.Join(warns, "；"); detail != "" {
+			return nil, warns, fmt.Errorf("数据库读取失败：%s", detail)
+		}
+		return nil, warns, fmt.Errorf("数据库读取失败（查询返回空结果）")
 	}
 	usedByID := wbUsageByID(probe, id, dbPath, vendor.Label())
 	// 正文索引只建一次：正文文件是 projects/<slug>/<id>.jsonl，目录名不可猜，
