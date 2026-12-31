@@ -63,5 +63,5 @@
 
 - v1.28.0 已发布（`14ce429`，tag 与 main 均已推送）。
 - 故障转移默认 B（仅本次请求换号、不改主账号），可在设置页勾选或 `config.json` 设 `"failoverSwitchActive": true` 切到 A（同时切主账号）。
-- `wbmux gui` 从 WorkBuddy 的 Bash 环境启动时会继承 `ELECTRON_RUN_AS_NODE=1` / `NODE_OPTIONS` 沙箱 shim，导致会话中心调用 `WorkBuddy-app.exe` 的 `node:sqlite` 子进程 exit 5（数据库读取失败）；从干净的 PowerShell 环境启动（清掉这两个变量）后会话扫描恢复为 332 条 / 0 警告。
+- 从 agent 工具（Bash / PowerShell `Start-Process`）直接启动的 `wbmux gui`，其任何子进程都会立刻 exit 5（`/api/sessions`、`/api/checkin` 报错），**与 `ELECTRON_RUN_AS_NODE` / `NODE_OPTIONS` 等环境变量无关**（2026-12-30 实测，白名单清洗后仍复现）；正确做法是经 `explorer.exe` 运行启动批处理（`start "" wbmux.exe gui`），这样启动的实例 `/api/sessions?refresh=1` 无 warnings（346 条）。
 - 5.14+ 暂不适配：CDP 解锁会撞 Electron 内嵌 asar 哈希校验；继续停留在 5.13.2。
