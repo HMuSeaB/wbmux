@@ -278,7 +278,14 @@ func cmdGUI(args []string) error {
 		}()
 		inject.RunDaemon(ictx, func() string {
 			return embedURLFrom(srv.URL())
-		}, promptc.Lookup, func() (string, string) {
+		}, func() (bool, string) {
+			// 印谱入口只有在配置了 promptcDir 时才启用（默认关闭）：
+			// wbmux 是通用工具，不替每个用户决定要不要 promptc 的入口。
+			if cfg.PromptcDir == "" {
+				return false, ""
+			}
+			return true, promptc.Lookup()
+		}, func() (string, string) {
 			// 先探测本地会话并落账本（唯一的直连写盘点），再取文案。
 			// 取文案保持只读，测试可注入 sessMetric。
 			m := sessiontelemetry.GetLatestSessionUsage(variant.DefaultProbe())

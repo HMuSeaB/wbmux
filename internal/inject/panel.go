@@ -21,16 +21,24 @@ import (
 // 推到右下角——用户看到的是"wbmux 没开也把我锁住了"。
 // v24：顶栏加「印谱」入口（promptc 画布与透镜），两颗胶囊放进同一个
 // 托盘自适应宽度；印谱弹层 440×620 同样收起即移出文档，与主弹层互斥。
-const PanelVersion = "24"
+// v25：印谱入口改为**仅当宿主配置了 promptcDir 时注入**（默认关闭）。
+// wbmux 是通用工具，没配置的人不该看到别人的面板入口；未启用时注入
+// 脚本连印谱的 DOM 都不生成。
+const PanelVersion = "25"
 
-// TagFor 返回某个 embed 地址（与 promptc 地址）对应的注入标记。
+// TagFor 返回某个 embed 地址（与 promptc 启用状态/地址）对应的注入标记。
 //
 // 标记里带上完整 URL 有三个作用：一是面板升级（版本号变）能触发重注入；
 // 二是 wbmux 重启后令牌会变，旧 iframe 指向的地址失效——标记对不上，
 // 守护就会把新令牌的地址重新推一遍，用户无感；三是 promptc serve 重启
-// 换了端口或令牌时，印谱入口的地址也要跟着换。
-func TagFor(embedURL, promptcURL string) string {
-	return PanelVersion + "|" + embedURL + "|" + promptcURL
+// 换了端口或令牌时，印谱入口的地址也要跟着换。promptcEnabled 为 false
+// （未配置 promptcDir）时第三段留空，与「启用但 promptc 没跑」区分开。
+func TagFor(embedURL string, promptcEnabled bool, promptcURL string) string {
+	pc := ""
+	if promptcEnabled {
+		pc = "1|" + promptcURL
+	}
+	return PanelVersion + "|" + embedURL + "|" + pc
 }
 
 // panelScriptTemplate 是注入到 WorkBuddy 渲染进程的挂载脚本。
@@ -49,6 +57,7 @@ func TagFor(embedURL, promptcURL string) string {
 //   - 重注入前先调用上一版的 cleanup，移除旧节点与事件监听（幂等）。
 const panelScriptTemplate = `(() => {
   const EMBED_URL = %%EMBED_JSON%%;
+  const PROMPTC_ENABLED = %%PROMPTC_ENABLED_JSON%%;
   const PROMPTC_URL = %%PROMPTC_JSON%%;
   const TAG = %%TAG_JSON%%;
   const VERSION = %%VERSION_JSON%%;
@@ -87,22 +96,26 @@ const panelScriptTemplate = `(() => {
   badge.style.setProperty('app-region', 'no-drag');
   badge.title = 'wbmux 本机工作区面板';
 
-  // 印谱入口：promptc 的《画布与透镜》。promptc 没跑时胶囊半透明，点击提示怎么起。
-  const seal = document.createElement('div');
-  seal.id = 'wbmux-seal-badge';
-  seal.innerHTML = '<span style="width:8px;height:8px;border-radius:2px;background:#C4452B;display:inline-block"></span>'
-    + '<span>印谱</span>';
-  Object.assign(seal.style, {
-    display: 'flex', alignItems: 'center', gap: '5px',
-    background: '#262422', color: '#C9C4BC',
-    border: '1px solid rgba(196,69,43,0.4)', borderRadius: '999px',
-    padding: '3px 10px', font: '600 11.5px/1.5 system-ui, sans-serif',
-    cursor: 'pointer', userSelect: 'none', pointerEvents: 'auto',
-  });
-  seal.style.setProperty('-webkit-app-region', 'no-drag');
-  seal.style.setProperty('app-region', 'no-drag');
-  seal.title = 'promptc 印谱 · 画布与透镜（本机数据面）';
-  if (!PROMPTC_URL) seal.style.opacity = '0.55';
+  // 印谱入口只在宿主显式启用（wbmux config.json 配了 promptcDir）时创建。
+  // wbmux 是通用工具，没配置的人连这个胶囊的 DOM 都不该有。
+  let seal = null;
+  if (PROMPTC_ENABLED) {
+    seal = document.createElement('div');
+    seal.id = 'wbmux-seal-badge';
+    seal.innerHTML = '<span style="width:8px;height:8px;border-radius:2px;background:#C4452B;display:inline-block"></span>'
+      + '<span>印谱</span>';
+    Object.assign(seal.style, {
+      display: 'flex', alignItems: 'center', gap: '5px',
+      background: '#262422', color: '#C9C4BC',
+      border: '1px solid rgba(196,69,43,0.4)', borderRadius: '999px',
+      padding: '3px 10px', font: '600 11.5px/1.5 system-ui, sans-serif',
+      cursor: 'pointer', userSelect: 'none', pointerEvents: 'auto',
+    });
+    seal.style.setProperty('-webkit-app-region', 'no-drag');
+    seal.style.setProperty('app-region', 'no-drag');
+    seal.title = 'promptc 印谱 · 画布与透镜（本机数据面）';
+    if (!PROMPTC_URL) seal.style.opacity = '0.55';
+  }
 
   function makePop(id, width, height) {
     const el = document.createElement('div');
@@ -128,12 +141,17 @@ const panelScriptTemplate = `(() => {
   Object.assign(frame.style, { width: '100%', height: '100%', border: '0', background: '#1F1E1D' });
 
   // 印谱弹层：440×620，atelier 在 ≤460px 下单列堆叠，适配 400 宽弹层。
-  const prop = makePop('wbmux-seal-pop', '440px', '620px');
-  const pframe = document.createElement('iframe');
-  pframe.src = PROMPTC_URL;
-  pframe.setAttribute('allow', 'clipboard-write');
-  pframe.title = 'promptc 印谱';
-  Object.assign(pframe.style, { width: '100%', height: '100%', border: '0', background: '#1F1E1D' });
+  // 未启用时 prop / pframe 保持 null，任何地方都不创建。
+  let prop = null;
+  let pframe = null;
+  if (PROMPTC_ENABLED) {
+    prop = makePop('wbmux-seal-pop', '440px', '620px');
+    pframe = document.createElement('iframe');
+    pframe.src = PROMPTC_URL;
+    pframe.setAttribute('allow', 'clipboard-write');
+    pframe.title = 'promptc 印谱';
+    Object.assign(pframe.style, { width: '100%', height: '100%', border: '0', background: '#1F1E1D' });
+  }
 
   // 弹层只在展开时进 DOM。收起即整体移出文档：不在文档里的元素，
   // 再怎么排版也不会影响客户端自己的居中浮层（详见 v23 注释）。
@@ -153,24 +171,24 @@ const panelScriptTemplate = `(() => {
       pop.remove();
       if (frame.parentNode) frame.remove();
     }
-    if (pc) {
+    if (pc && prop) {
       if (!pframe.parentNode) prop.appendChild(pframe);
       if (!prop.parentNode) document.body.appendChild(prop);
       prop.style.display = 'block';
       prop.style.pointerEvents = 'auto';
-    } else {
+    } else if (prop) {
       prop.style.display = 'none';
       prop.style.pointerEvents = 'none';
       prop.remove();
       if (pframe.parentNode) pframe.remove();
     }
     badge.style.borderColor = wb ? '#D97757' : 'rgba(217,119,87,0.35)';
-    seal.style.borderColor = pc ? '#C4452B' : 'rgba(196,69,43,0.4)';
+    if (seal) seal.style.borderColor = pc ? '#C4452B' : 'rgba(196,69,43,0.4)';
   }
   function onDocClick(ev) {
     if (!opened) return;
     const t = ev.target;
-    if ((pop.parentNode && pop.contains(t)) || (prop.parentNode && prop.contains(t)) || dock.contains(t)) return;
+    if ((pop.parentNode && pop.contains(t)) || (prop && prop.parentNode && prop.contains(t)) || dock.contains(t)) return;
     opened = '';
     sync();
   }
@@ -198,14 +216,16 @@ const panelScriptTemplate = `(() => {
   }
 
   badge.addEventListener('click', () => { opened = opened === 'wbmux' ? '' : 'wbmux'; sync(); });
-  seal.addEventListener('click', () => {
-    if (!PROMPTC_URL) {
-      hint('promptc 未运行：在 prompt-compiler 目录执行 node scripts/promptc.mjs serve（或 ui），再点印谱');
-      return;
-    }
-    opened = opened === 'promptc' ? '' : 'promptc';
-    sync();
-  });
+  if (seal) {
+    seal.addEventListener('click', () => {
+      if (!PROMPTC_URL) {
+        hint('promptc 未运行：在 prompt-compiler 目录执行 node scripts/promptc.mjs serve（或 ui），再点印谱');
+        return;
+      }
+      opened = opened === 'promptc' ? '' : 'promptc';
+      sync();
+    });
+  }
   document.addEventListener('click', onDocClick, true);
   document.addEventListener('keydown', onKey, true);
 
@@ -228,34 +248,36 @@ const panelScriptTemplate = `(() => {
     if (h) h.remove();
     dock.remove();
     pop.remove();
-    prop.remove();
+    if (prop) prop.remove();
     delete window.__wbmuxPanelCleanup;
     delete window.__wbmuxPanelVersion;
     delete window.__wbmuxPanelStats;
   };
 
   dock.appendChild(badge);
-  dock.appendChild(seal);
+  if (seal) dock.appendChild(seal);
   document.body.appendChild(dock);
-  // 初始就是折叠态：只挂托盘（两颗胶囊），弹层与 iframe 一律不进文档。
+  // 初始就是折叠态：只挂托盘（胶囊），弹层与 iframe 一律不进文档。
   window.__wbmuxPanelVersion = TAG;
   return {
     ok: true,
     badgeMounted: !!document.getElementById('wbmux-panel-badge'),
-    sealMounted: !!document.getElementById('wbmux-seal-badge')
+    sealMounted: !!(seal && document.getElementById('wbmux-seal-badge'))
   };
 })()`
 
-// renderPanelScript 把嵌入地址、promptc 地址、注入标记与版本号填进挂载脚本。
+// renderPanelScript 把嵌入地址、promptc 启用状态与地址、注入标记、版本号填进挂载脚本。
 //
 // 单独拆出来是为了能测：占位符漏替换会让整段脚本在页面里语法错误，
 // 而 CDP 那边只会报一句"注入脚本执行出错"，看不出是哪一处。
-func renderPanelScript(embedURL, promptcURL, tag string) string {
+func renderPanelScript(embedURL string, promptcEnabled bool, promptcURL, tag string) string {
 	embedJSON, _ := json.Marshal(embedURL)
+	enabledJSON, _ := json.Marshal(promptcEnabled)
 	promptcJSON, _ := json.Marshal(promptcURL)
 	tagJSON, _ := json.Marshal(tag)
 	versionJSON, _ := json.Marshal(PanelVersion)
 	script := strings.ReplaceAll(panelScriptTemplate, "%%EMBED_JSON%%", string(embedJSON))
+	script = strings.ReplaceAll(script, "%%PROMPTC_ENABLED_JSON%%", string(enabledJSON))
 	script = strings.ReplaceAll(script, "%%PROMPTC_JSON%%", string(promptcJSON))
 	script = strings.ReplaceAll(script, "%%TAG_JSON%%", string(tagJSON))
 	return strings.ReplaceAll(script, "%%VERSION_JSON%%", string(versionJSON))
@@ -263,10 +285,12 @@ func renderPanelScript(embedURL, promptcURL, tag string) string {
 
 // Inject 把面板推入页面。幂等：重复调用会用新脚本替换旧实例。
 //
-// promptcURL 为空表示本机没有运行中的 promptc 数据面：印谱胶囊照常挂上
-// （半透明），点击时提示启动方式。
-func Inject(c *Client, embedURL, promptcURL string, timeout time.Duration) (bool, error) {
-	script := renderPanelScript(embedURL, promptcURL, TagFor(embedURL, promptcURL))
+// promptcEnabled 由宿主配置（wbmux config.json 的 promptcDir）决定：
+//   - false：不生成印谱胶囊与弹层，页面只有 wbmux 胶囊；
+//   - true 且 promptcURL 为空：印谱胶囊半透明，点击提示启动方式；
+//   - true 且有地址：印谱胶囊可点开 440×620 的 promptc 面板。
+func Inject(c *Client, embedURL string, promptcEnabled bool, promptcURL string, timeout time.Duration) (bool, error) {
+	script := renderPanelScript(embedURL, promptcEnabled, promptcURL, TagFor(embedURL, promptcEnabled, promptcURL))
 
 	raw, err := c.Evaluate(script, timeout)
 	if err != nil {
@@ -280,7 +304,7 @@ func Inject(c *Client, embedURL, promptcURL string, timeout time.Duration) (bool
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &out)
 	}
-	return out.OK && out.BadgeMounted && out.SealMounted, nil
+	return out.OK && out.BadgeMounted, nil
 }
 
 // InstalledTag 返回页面中已注入面板的标记；没有则空串。

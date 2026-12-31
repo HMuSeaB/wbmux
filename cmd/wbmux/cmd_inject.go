@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/HMuSeaB/wbmux/internal/config"
 	"github.com/HMuSeaB/wbmux/internal/inject"
 	"github.com/HMuSeaB/wbmux/internal/instance"
 	"github.com/HMuSeaB/wbmux/internal/promptc"
@@ -61,6 +62,16 @@ func cmdInject(args []string) error {
 		return errors.New("运行标记里的界面地址无法解析，试试重启图形界面")
 	}
 
+	// 印谱入口只有在 config.json 配了 promptcDir 时才启用（与守护同一判据）。
+	promptcEnabled := false
+	if cfg, err := config.Load(); err == nil && cfg.PromptcDir != "" {
+		promptcEnabled = true
+	}
+	promptcURL := ""
+	if promptcEnabled {
+		promptcURL = promptc.Lookup()
+	}
+
 	u := newUI(os.Stdout)
 	var lastErr error
 	for _, port := range ports {
@@ -69,7 +80,7 @@ func cmdInject(args []string) error {
 			lastErr = err
 			continue
 		}
-		injected, err := inject.Inject(c, embed, promptc.Lookup(), 6*time.Second)
+		injected, err := inject.Inject(c, embed, promptcEnabled, promptcURL, 6*time.Second)
 		if err != nil {
 			lastErr = err
 			c.Close()
@@ -83,10 +94,12 @@ func cmdInject(args []string) error {
 		}
 		u.ok(fmt.Sprintf("面板已注入（调试端口 %d）", port))
 		u.kv("面板地址", embed)
-		if p := promptc.Lookup(); p != "" {
-			u.kv("印谱地址", p)
-		} else {
+		if promptcEnabled && promptcURL != "" {
+			u.kv("印谱地址", promptcURL)
+		} else if promptcEnabled {
 			u.info("印谱：promptc 未运行（在 prompt-compiler 目录执行 node scripts/promptc.mjs serve 后守护会自动补上）")
+		} else {
+			u.info("印谱：未启用（config.json 未配置 promptcDir，注入脚本不含印谱入口）")
 		}
 		u.info("刷新客户端窗口即消失；不修改客户端任何文件")
 		if tag, tagErr := inject.InstalledTag(c, 2*time.Second); tagErr == nil && tag != "" {

@@ -35,22 +35,25 @@ type StatsProvider func() (text, level string)
 // 端口连不上（客户端没带调试参数、或该档位没开）就静默跳过——这是常态，
 // 不该往日志里刷错误。
 //
-// promptcURL 每轮现查本机 promptc 数据面（空串表示没运行）：promptc 启动/
-// 重启后端口或令牌变化，标记对不上就会自动重注入，印谱入口无需用户操作。
-func RunDaemon(ctx context.Context, embedURL func() string, promptcURL func() string, stats StatsProvider, onDetach func(), onOpenConversation func(id string)) {
+// promptcState 每轮现查印谱入口状态：(enabled, url)。enabled 为 false 表示
+// 宿主没配 promptcDir——注入脚本不生成印谱入口，标记也不带 promptc 段；
+// enabled=true、url 空表示配了但 promptc 没跑（半透明胶囊 + 点击提示）；
+// enabled=true、url 非空则照常展示。url 变化（promptc 重启换端口/令牌）时
+// 标记对不上，守护自动重注入。
+func RunDaemon(ctx context.Context, embedURL func() string, promptcState func() (bool, string), stats StatsProvider, onDetach func(), onOpenConversation func(id string)) {
 	attached := false
 	run := func() {
 		anyConnected := false
 		openConv := ""
 		url := embedURL()
-		purl := ""
-		if promptcURL != nil {
-			purl = promptcURL()
+		pEnabled, pURL := false, ""
+		if promptcState != nil {
+			pEnabled, pURL = promptcState()
 		}
 		// 每轮现查：--remote-debugging-port=0 的会话重启后端口会变，
 		// 缓存端口列表会让守护一直连旧端口。
 		for _, p := range DiscoverPorts() {
-			injected, connected, convID := Sync(p, url, purl, stats)
+			injected, connected, convID := Sync(p, url, pEnabled, pURL, stats)
 			_ = injected
 			if connected {
 				anyConnected = true
@@ -108,8 +111,9 @@ type pushedStats struct {
 // 为 true 而 injected 可能一直 false。
 // conversationID 是界面当前打开的会话（读不到为空串）。
 //
-// promptcURL 是印谱入口指向的 promptc 数据面地址（空串表示没运行）。
-func Sync(port int, embedURL, promptcURL string, stats StatsProvider) (injected, connected bool, conversationID string) {
+// promptcEnabled 来自宿主配置；promptcURL 是印谱入口指向的 promptc 数据面
+// 地址（空串表示没运行但配置已启用）。
+func Sync(port int, embedURL string, promptcEnabled bool, promptcURL string, stats StatsProvider) (injected, connected bool, conversationID string) {
 	if embedURL == "" {
 		return false, false, ""
 	}
@@ -130,8 +134,8 @@ func Sync(port int, embedURL, promptcURL string, stats StatsProvider) (injected,
 	if err != nil {
 		return false, true, ""
 	}
-	if st.Tag != TagFor(embedURL, promptcURL) {
-		if ok, err := Inject(c, embedURL, promptcURL, 5*time.Second); err == nil && ok {
+	if st.Tag != TagFor(embedURL, promptcEnabled, promptcURL) {
+		if ok, err := Inject(c, embedURL, promptcEnabled, promptcURL, 5*time.Second); err == nil && ok {
 			injected = true
 		}
 	}
