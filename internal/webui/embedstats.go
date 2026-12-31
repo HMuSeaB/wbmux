@@ -259,6 +259,9 @@ var freeCardsCache struct {
 const freeCardsTTL = 60 * time.Second
 
 // freeCards 返回某一侧的逐张卡明细；取不到就退回空（面板只少显示细节）。
+//
+// 缓存键带主账号 UID 与本次请求的 codes：主账号切换或包列表变化后，
+// TTL 内不会继续拿上一个账号的卡（旧实现只按 side 存，60 秒内会串）。
 func (s *Server) freeCards(side string, codes []string) []usage.FreeCard {
 	if len(codes) == 0 {
 		return nil
@@ -266,10 +269,14 @@ func (s *Server) freeCards(side string, codes []string) []usage.FreeCard {
 	if s.freeCardsFn != nil {
 		return s.freeCardsFn(side, codes)
 	}
+	key := side + "|" + strings.Join(codes, ",")
+	if acc := s.liveAccounts()[side]; acc != nil && acc.UID != "" {
+		key = side + "|" + acc.UID + "|" + strings.Join(codes, ",")
+	}
 	freeCardsCache.mu.Lock()
 	defer freeCardsCache.mu.Unlock()
 	if time.Since(freeCardsCache.at) < freeCardsTTL {
-		if v, ok := freeCardsCache.bySide[side]; ok {
+		if v, ok := freeCardsCache.bySide[key]; ok {
 			return v
 		}
 	}
@@ -284,9 +291,21 @@ func (s *Server) freeCards(side string, codes []string) []usage.FreeCard {
 	if freeCardsCache.bySide == nil {
 		freeCardsCache.bySide = make(map[string][]usage.FreeCard, 2)
 	}
-	freeCardsCache.bySide[side] = cards
+	freeCardsCache.bySide[key] = cards
 	freeCardsCache.at = time.Now()
 	return cards
+}
+
+// invalidateFreeCardsCache 清空面板逐张卡缓存。
+//
+// 主面板「刷新账号额度」（/api/accounts/quota?refresh=1）强制重拉主账号
+// 数据后调用：面板下一次 5 秒轮询就会拿到与主面板一致的新卡明细，而不是
+// 继续显示最长 60 秒前的旧值（2026-12-31 用户：两处额度数字对不上）。
+func invalidateFreeCardsCache() {
+	freeCardsCache.mu.Lock()
+	freeCardsCache.bySide = nil
+	freeCardsCache.at = time.Time{}
+	freeCardsCache.mu.Unlock()
 }
 
 // CapsulePackage 是胶囊常驻段里一档的主包余量。

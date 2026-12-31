@@ -431,6 +431,36 @@ func LiveAccountsCached() map[string]*LiveAccount {
 	return out
 }
 
+// StoreLiveAccount 把一份刚拉到的实时账号数据写回内存/磁盘快照。
+//
+// 给 /api/accounts/quota?refresh=1 用：主面板强制刷新主账号额度后，
+// embed 面板轮询的 LiveAccountsCached() 立刻读到同一份数据，两处不再
+// 各显示各的旧值（2026-12-31 用户：主面板 3,113.44/3,898、小面板 684/3,798）。
+// 只接受成功数据；失败时不要覆盖已有快照。
+func StoreLiveAccount(id variant.ID, acc *LiveAccount) {
+	if acc == nil || !acc.OK {
+		return
+	}
+	liveCacheInited.Do(func() {
+		liveCache.Lock()
+		loadLiveCacheDisk()
+		liveCache.Unlock()
+	})
+	cp := *acc
+	cp.Stale = false
+	liveCache.Lock()
+	if liveCache.data == nil {
+		liveCache.data = map[variant.ID]*LiveAccount{}
+	}
+	if liveCache.at == nil {
+		liveCache.at = map[variant.ID]time.Time{}
+	}
+	liveCache.data[id] = &cp
+	liveCache.at[id] = time.Now()
+	saveLiveCacheDisk()
+	liveCache.Unlock()
+}
+
 // InvalidateLiveCache 使指定档位的实时账号缓存失效。在导入新凭据后调用。
 func InvalidateLiveCache(id variant.ID) {
 	liveCache.Lock()

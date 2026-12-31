@@ -132,11 +132,23 @@ func (s *Server) handleAccountsQuota(w http.ResponseWriter, r *http.Request) {
 						v.FreeModelCount++
 					}
 				}
+				// 主账号也是 embed 面板额度段的数据源（LiveAccountsCached 快照）。
+				// 强制刷新拿到新鲜数据后写回同一份快照，面板下一轮 5 秒轮询就
+				// 和这里对齐，不再一边 3,113.44/3,798、一边 684/3,798。
+				if force && v.IsMain && !live.Stale && live.Err == "" {
+					s.storeLiveAccount(j.side, live)
+				}
 			}
 			views[i] = v
 		}(i, j)
 	}
 	wg.Wait()
+
+	// 主账号的逐张卡明细也在上面强制重拉过；面板的卡缓存（60 秒）要一起失效，
+	// 否则它还会继续显示刷新前的卡与到期时间。
+	if force {
+		invalidateFreeCardsCache()
+	}
 
 	// 国内在前、国际在后；同侧主账号排最前。
 	sideOrder := map[string]int{"cn": 0, "intl": 1}
@@ -158,8 +170,17 @@ func (s *Server) handleAccountsQuota(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// accountCardsTTL 是逐张赠送卡到期明细的缓存时长。
-//
+// storeLiveAccount 把强制刷新得到的主账号实时数据写回 usage 的共享快照，
+// 让 embed 面板（只读快照）与主面板显示同一份数据。测试可替换。
+func (s *Server) storeLiveAccount(id variant.ID, acc *usage.LiveAccount) {
+	if s.storeLiveAccountFn != nil {
+		s.storeLiveAccountFn(id, acc)
+		return
+	}
+	usage.StoreLiveAccount(id, acc)
+}
+
+// accountCardsTTL 是逐张赠送卡到期明细的缓存时长。//
 // 与账号实时数据同为 5 分钟：免费卡每天才发，不会秒变；额度页刷新按钮
 // （refresh=1）会绕过缓存强制重拉。
 const accountCardsTTL = 5 * time.Minute

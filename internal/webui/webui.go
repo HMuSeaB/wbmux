@@ -192,6 +192,9 @@ type Server struct {
 	domesticCredFn     func(*variant.Probe) (credential.Credential, error)
 	domesticEndpointFn func() string
 	liveAccountsFn     func(*variant.Probe) map[string]*usage.LiveAccount
+	// storeLiveAccountFn 覆盖“强制刷新后把主账号实时数据写回共享快照”
+	// （面板额度段读的是 LiveAccountsCached，刷新后要同步）。
+	storeLiveAccountFn func(variant.ID, *usage.LiveAccount)
 	// accountLiveFn 覆盖“按账号拉取实时模型清单”（其他账号模型路由用）。
 	accountLiveFn func(variant.ID, credential.Account, bool) (*usage.LiveAccount, error)
 	// freeProbeFn 覆盖“用指定账号凭据测试单个免费模型连通性”。

@@ -19,6 +19,8 @@ func TestAccountsQuotaListsAllAccounts(t *testing.T) {
 	srv.liveAccountsFn = func(*variant.Probe) map[string]*usage.LiveAccount {
 		return map[string]*usage.LiveAccount{}
 	}
+	// 不写全局 liveCache：本包其他用例可能读默认快照。
+	srv.storeLiveAccountFn = func(variant.ID, *usage.LiveAccount) {}
 
 	exp := time.Now().Add(48 * time.Hour).UnixMilli()
 	saveTestAccount(t, p, variant.CN, credential.Account{
@@ -139,6 +141,8 @@ func TestAccountsQuotaIncludesBonusCardExpiry(t *testing.T) {
 	srv.liveAccountsFn = func(*variant.Probe) map[string]*usage.LiveAccount {
 		return map[string]*usage.LiveAccount{}
 	}
+	// 不写全局 liveCache：本包其他用例可能读默认快照。
+	srv.storeLiveAccountFn = func(variant.ID, *usage.LiveAccount) {}
 
 	exp := time.Now().Add(48 * time.Hour).UnixMilli()
 	saveTestAccount(t, p, variant.Intl, credential.Account{
@@ -212,5 +216,109 @@ func TestAccountsQuotaIncludesBonusCardExpiry(t *testing.T) {
 	}
 	if len(out.Accounts[0].Cards) != 2 || out.Accounts[0].CardsErr != "" {
 		t.Errorf("刷新失败应沿用旧缓存: %+v err=%q", out.Accounts[0].Cards, out.Accounts[0].CardsErr)
+	}
+}
+
+// TestAccountsQuotaForceRefreshSyncsPanel 守住主面板与小面板的一致性：
+// refresh=1 强制刷新后，主账号的最新实时数据要写回共享快照（面板额度段
+// 读 LiveAccountsCached），面板的逐张卡缓存也要失效，否则两处会各显示
+// 各的旧值（2026-12-31 用户：主面板 3,113.44/3,898、小面板 684/3,798）。
+func TestAccountsQuotaForceRefreshSyncsPanel(t *testing.T) {
+	env := newTestEnv(t, Options{})
+	srv := env.srv
+	p := srv.probe()
+	srv.liveAccountsFn = func(*variant.Probe) map[string]*usage.LiveAccount {
+		return map[string]*usage.LiveAccount{}
+	}
+	// 不写全局 liveCache：本包其他用例可能读默认快照。
+	srv.storeLiveAccountFn = func(variant.ID, *usage.LiveAccount) {}
+
+	exp := time.Now().Add(48 * time.Hour).UnixMilli()
+	saveTestAccount(t, p, variant.CN, credential.Account{
+		ID: "acc_cn_main", UID: "uid-cn-main", Nickname: "国内主号", Token: "cn-main-tok",
+		Domain: "www.codebuddy.cn", ExpiresAt: exp,
+	}, true)
+	saveTestAccount(t, p, variant.CN, credential.Account{
+		ID: "acc_cn_alt", UID: "uid-cn-alt", Nickname: "国内备用", Token: "cn-alt-tok",
+		Domain: "www.codebuddy.cn", ExpiresAt: exp,
+	}, false)
+	saveTestAccount(t, p, variant.Intl, credential.Account{
+		ID: "acc_intl_main", UID: "uid-intl-main", Nickname: "国际主号", Token: "intl-main-tok",
+		Domain: "www.workbuddy.ai", ExpiresAt: exp,
+	}, true)
+
+	srv.freeCardsForAccountFn = func(variant.ID, credential.Account, []string) ([]usage.FreeCard, error) {
+		return nil, nil
+	}
+	srv.accountLiveFn = func(side variant.ID, acc credential.Account, force bool) (*usage.LiveAccount, error) {
+		return &usage.LiveAccount{
+			OK:  true,
+			UID: acc.UID,
+			Packages: []usage.LivePackage{
+				{Code: "bonus-a", Kind: "bonus", Total: 3798, Remain: 3113.44, Unit: "credits"},
+			},
+		}, nil
+	}
+
+	var mu sync.Mutex
+	var stored []string // side:uid
+	srv.storeLiveAccountFn = func(id variant.ID, acc *usage.LiveAccount) {
+		mu.Lock()
+		stored = append(stored, string(id)+":"+acc.UID)
+		mu.Unlock()
+	}
+
+	// 旧的包级卡缓存：强制刷新后必须被清掉。
+	freeCardsCache.mu.Lock()
+	savedBySide := freeCardsCache.bySide
+	savedAt := freeCardsCache.at
+	freeCardsCache.bySide = map[string][]usage.FreeCard{"cn|uid-cn-main|bonus-a": {{Code: "bonus-a", Total: 1, Remain: 1}}}
+	freeCardsCache.at = time.Now()
+	freeCardsCache.mu.Unlock()
+	t.Cleanup(func() {
+		freeCardsCache.mu.Lock()
+		freeCardsCache.bySide = savedBySide
+		freeCardsCache.at = savedAt
+		freeCardsCache.mu.Unlock()
+	})
+
+	// 非强制请求不写回快照、也不清面板卡缓存。
+	if res := env.do(t, http.MethodGet, "/api/accounts/quota", "", true); res.code != http.StatusOK {
+		t.Fatalf("额度查询应 200，得到 %d: %s", res.code, res.body)
+	}
+	mu.Lock()
+	nBefore := len(stored)
+	mu.Unlock()
+	if nBefore != 0 {
+		t.Errorf("非强制查询不应写回面板快照，得到 %v", stored)
+	}
+	freeCardsCache.mu.Lock()
+	stillCached := freeCardsCache.bySide != nil
+	freeCardsCache.mu.Unlock()
+	if !stillCached {
+		t.Error("非强制查询不应清面板卡缓存")
+	}
+
+	// refresh=1：只把两侧主账号写回快照，备用账号不写；面板卡缓存被清。
+	if res := env.do(t, http.MethodGet, "/api/accounts/quota?refresh=1", "", true); res.code != http.StatusOK {
+		t.Fatalf("强制刷新应 200，得到 %d: %s", res.code, res.body)
+	}
+	mu.Lock()
+	got := append([]string(nil), stored...)
+	mu.Unlock()
+	wantStored := map[string]bool{"cn:uid-cn-main": true, "intl:uid-intl-main": true}
+	if len(got) != 2 {
+		t.Errorf("应只写回两侧主账号快照（不含备用账号），得到 %v", got)
+	}
+	for _, k := range got {
+		if !wantStored[k] {
+			t.Errorf("不应写回非主账号或多余数据：%v", got)
+		}
+	}
+	freeCardsCache.mu.Lock()
+	cleared := freeCardsCache.bySide == nil
+	freeCardsCache.mu.Unlock()
+	if !cleared {
+		t.Error("强制刷新后应清空面板逐张卡缓存")
 	}
 }
