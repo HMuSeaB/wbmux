@@ -14,8 +14,11 @@ func TestAnnouncementIncludedInIndexPage(t *testing.T) {
 	}
 	html := string(page)
 	wants := []string{
+		`id="btn-compat"`,
 		`id="btn-announce"`,
 		"wbmux 更新公告",
+		"wbmux 适配公告（长期有效）",
+		"长期公告",
 		"WorkBuddy 5.13.2",
 		"5.14+ 暂不适配",
 		"https://www.codebuddy.cn/docs/workbuddy/Download-History",
@@ -25,6 +28,12 @@ func TestAnnouncementIncludedInIndexPage(t *testing.T) {
 		"不支持在同一个客户端里随意切换国内 / 国际",
 		"https://github.com/HMuSeaB/wbmux/issues",
 		"永久删除（不进回收站）",
+		"记忆库",
+		"wbmux memory mcp",
+		"会话交接",
+		"429 / 402",
+		"仅本次请求换号",
+		"额度 / 用量 / 操作 / 会话",
 	}
 	for _, w := range wants {
 		if !strings.Contains(html, w) {
