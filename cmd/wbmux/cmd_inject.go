@@ -10,6 +10,7 @@ import (
 
 	"github.com/HMuSeaB/wbmux/internal/inject"
 	"github.com/HMuSeaB/wbmux/internal/instance"
+	"github.com/HMuSeaB/wbmux/internal/promptc"
 )
 
 // embedURLFrom 由界面访问地址推出嵌入面板地址。
@@ -68,7 +69,7 @@ func cmdInject(args []string) error {
 			lastErr = err
 			continue
 		}
-		injected, err := inject.Inject(c, embed, 6*time.Second)
+		injected, err := inject.Inject(c, embed, promptc.Lookup(), 6*time.Second)
 		if err != nil {
 			lastErr = err
 			c.Close()
@@ -82,6 +83,11 @@ func cmdInject(args []string) error {
 		}
 		u.ok(fmt.Sprintf("面板已注入（调试端口 %d）", port))
 		u.kv("面板地址", embed)
+		if p := promptc.Lookup(); p != "" {
+			u.kv("印谱地址", p)
+		} else {
+			u.info("印谱：promptc 未运行（在 prompt-compiler 目录执行 node scripts/promptc.mjs serve 后守护会自动补上）")
+		}
 		u.info("刷新客户端窗口即消失；不修改客户端任何文件")
 		if tag, tagErr := inject.InstalledTag(c, 2*time.Second); tagErr == nil && tag != "" {
 			u.kv("注入标记", tag)

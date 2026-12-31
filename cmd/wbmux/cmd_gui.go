@@ -18,6 +18,7 @@ import (
 	"github.com/HMuSeaB/wbmux/internal/inject"
 	"github.com/HMuSeaB/wbmux/internal/instance"
 	"github.com/HMuSeaB/wbmux/internal/netroute"
+	"github.com/HMuSeaB/wbmux/internal/promptc"
 	"github.com/HMuSeaB/wbmux/internal/sessiontelemetry"
 	"github.com/HMuSeaB/wbmux/internal/tray"
 	"github.com/HMuSeaB/wbmux/internal/update"
@@ -258,7 +259,7 @@ func cmdGUI(args []string) error {
 		}()
 		inject.RunDaemon(ictx, func() string {
 			return embedURLFrom(srv.URL())
-		}, func() (string, string) {
+		}, promptc.Lookup, func() (string, string) {
 			// 先探测本地会话并落账本（唯一的直连写盘点），再取文案。
 			// 取文案保持只读，测试可注入 sessMetric。
 			m := sessiontelemetry.GetLatestSessionUsage(variant.DefaultProbe())

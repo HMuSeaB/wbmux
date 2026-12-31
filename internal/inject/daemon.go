@@ -34,16 +34,23 @@ type StatsProvider func() (text, level string)
 //
 // 端口连不上（客户端没带调试参数、或该档位没开）就静默跳过——这是常态，
 // 不该往日志里刷错误。
-func RunDaemon(ctx context.Context, embedURL func() string, stats StatsProvider, onDetach func(), onOpenConversation func(id string)) {
+//
+// promptcURL 每轮现查本机 promptc 数据面（空串表示没运行）：promptc 启动/
+// 重启后端口或令牌变化，标记对不上就会自动重注入，印谱入口无需用户操作。
+func RunDaemon(ctx context.Context, embedURL func() string, promptcURL func() string, stats StatsProvider, onDetach func(), onOpenConversation func(id string)) {
 	attached := false
 	run := func() {
 		anyConnected := false
 		openConv := ""
 		url := embedURL()
+		purl := ""
+		if promptcURL != nil {
+			purl = promptcURL()
+		}
 		// 每轮现查：--remote-debugging-port=0 的会话重启后端口会变，
 		// 缓存端口列表会让守护一直连旧端口。
 		for _, p := range DiscoverPorts() {
-			injected, connected, convID := Sync(p, url, stats)
+			injected, connected, convID := Sync(p, url, purl, stats)
 			_ = injected
 			if connected {
 				anyConnected = true
@@ -100,7 +107,9 @@ type pushedStats struct {
 // 两者分开是因为调用方要判断"客户端还在、但面板掉了"——那时 connected
 // 为 true 而 injected 可能一直 false。
 // conversationID 是界面当前打开的会话（读不到为空串）。
-func Sync(port int, embedURL string, stats StatsProvider) (injected, connected bool, conversationID string) {
+//
+// promptcURL 是印谱入口指向的 promptc 数据面地址（空串表示没运行）。
+func Sync(port int, embedURL, promptcURL string, stats StatsProvider) (injected, connected bool, conversationID string) {
 	if embedURL == "" {
 		return false, false, ""
 	}
@@ -121,8 +130,8 @@ func Sync(port int, embedURL string, stats StatsProvider) (injected, connected b
 	if err != nil {
 		return false, true, ""
 	}
-	if st.Tag != TagFor(embedURL) {
-		if ok, err := Inject(c, embedURL, 5*time.Second); err == nil && ok {
+	if st.Tag != TagFor(embedURL, promptcURL) {
+		if ok, err := Inject(c, embedURL, promptcURL, 5*time.Second); err == nil && ok {
 			injected = true
 		}
 	}
