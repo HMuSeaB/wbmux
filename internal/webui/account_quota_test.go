@@ -221,8 +221,9 @@ func TestAccountsQuotaIncludesBonusCardExpiry(t *testing.T) {
 
 // TestAccountsQuotaForceRefreshSyncsPanel 守住主面板与小面板的一致性：
 // refresh=1 强制刷新后，主账号的最新实时数据要写回共享快照（面板额度段
-// 读 LiveAccountsCached），面板的逐张卡缓存也要失效，否则两处会各显示
-// 各的旧值（2026-12-31 用户：主面板 3,113.44/3,898、小面板 684/3,798）。
+// 读 LiveAccountsCached），刚拉到的逐张卡明细也要直接写回面板卡缓存——
+// 面板下一轮轮询直接命中，不再为同一份数据重拉一次 77KB 的明细接口
+// （2026-12-31 用户：主面板 3,113.44/3,898、小面板 684/3,798）。
 func TestAccountsQuotaForceRefreshSyncsPanel(t *testing.T) {
 	env := newTestEnv(t, Options{})
 	srv := env.srv
@@ -247,8 +248,10 @@ func TestAccountsQuotaForceRefreshSyncsPanel(t *testing.T) {
 		Domain: "www.workbuddy.ai", ExpiresAt: exp,
 	}, true)
 
-	srv.freeCardsForAccountFn = func(variant.ID, credential.Account, []string) ([]usage.FreeCard, error) {
-		return nil, nil
+	srv.freeCardsForAccountFn = func(side variant.ID, acc credential.Account, codes []string) ([]usage.FreeCard, error) {
+		return []usage.FreeCard{
+			{Code: "bonus-a", Total: 3798, Remain: 3113.44, Used: 684.56, CycleEnd: "2027-01-02 14:55:18"},
+		}, nil
 	}
 	srv.accountLiveFn = func(side variant.ID, acc credential.Account, force bool) (*usage.LiveAccount, error) {
 		return &usage.LiveAccount{
@@ -268,21 +271,20 @@ func TestAccountsQuotaForceRefreshSyncsPanel(t *testing.T) {
 		mu.Unlock()
 	}
 
-	// 旧的包级卡缓存：强制刷新后必须被清掉。
+	// 旧的包级卡缓存：非强制请求不应动它；强制刷新应把它替换成刚拉到的新卡。
 	freeCardsCache.mu.Lock()
-	savedBySide := freeCardsCache.bySide
-	savedAt := freeCardsCache.at
-	freeCardsCache.bySide = map[string][]usage.FreeCard{"cn|uid-cn-main|bonus-a": {{Code: "bonus-a", Total: 1, Remain: 1}}}
-	freeCardsCache.at = time.Now()
+	savedByKey := freeCardsCache.byKey
+	freeCardsCache.byKey = map[string]freeCardsEntry{
+		"cn|uid-cn-main|bonus-a": {at: time.Now(), cards: []usage.FreeCard{{Code: "bonus-a", Total: 1, Remain: 1}}},
+	}
 	freeCardsCache.mu.Unlock()
 	t.Cleanup(func() {
 		freeCardsCache.mu.Lock()
-		freeCardsCache.bySide = savedBySide
-		freeCardsCache.at = savedAt
+		freeCardsCache.byKey = savedByKey
 		freeCardsCache.mu.Unlock()
 	})
 
-	// 非强制请求不写回快照、也不清面板卡缓存。
+	// 非强制请求不写回快照、也不改面板卡缓存。
 	if res := env.do(t, http.MethodGet, "/api/accounts/quota", "", true); res.code != http.StatusOK {
 		t.Fatalf("额度查询应 200，得到 %d: %s", res.code, res.body)
 	}
@@ -293,13 +295,13 @@ func TestAccountsQuotaForceRefreshSyncsPanel(t *testing.T) {
 		t.Errorf("非强制查询不应写回面板快照，得到 %v", stored)
 	}
 	freeCardsCache.mu.Lock()
-	stillCached := freeCardsCache.bySide != nil
+	oldEntry, stillCached := freeCardsCache.byKey["cn|uid-cn-main|bonus-a"]
 	freeCardsCache.mu.Unlock()
-	if !stillCached {
-		t.Error("非强制查询不应清面板卡缓存")
+	if !stillCached || len(oldEntry.cards) != 1 || oldEntry.cards[0].Remain != 1 {
+		t.Errorf("非强制查询不应改动面板卡缓存，得到 %+v", oldEntry)
 	}
 
-	// refresh=1：只把两侧主账号写回快照，备用账号不写；面板卡缓存被清。
+	// refresh=1：只把两侧主账号写回快照，备用账号不写；主账号卡缓存写回新卡。
 	if res := env.do(t, http.MethodGet, "/api/accounts/quota?refresh=1", "", true); res.code != http.StatusOK {
 		t.Fatalf("强制刷新应 200，得到 %d: %s", res.code, res.body)
 	}
@@ -316,9 +318,13 @@ func TestAccountsQuotaForceRefreshSyncsPanel(t *testing.T) {
 		}
 	}
 	freeCardsCache.mu.Lock()
-	cleared := freeCardsCache.bySide == nil
+	cnEntry, hasCN := freeCardsCache.byKey["cn|uid-cn-main|bonus-a"]
+	_, hasIntl := freeCardsCache.byKey["intl|uid-intl-main|bonus-a"]
 	freeCardsCache.mu.Unlock()
-	if !cleared {
-		t.Error("强制刷新后应清空面板逐张卡缓存")
+	if !hasCN || len(cnEntry.cards) != 1 || cnEntry.cards[0].Remain != 3113.44 {
+		t.Errorf("强制刷新应把主账号新卡写回面板缓存，得到 %+v", cnEntry)
+	}
+	if !hasIntl {
+		t.Error("强制刷新应同时写回国际主账号的卡缓存")
 	}
 }

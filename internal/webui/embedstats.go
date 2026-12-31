@@ -3,6 +3,7 @@ package webui
 import (
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -246,22 +247,35 @@ func (s *Server) liveAccounts() map[string]*usage.LiveAccount {
 	return usage.LiveAccountsCached()
 }
 
-// freeCardsCache 缓存逐张卡明细。
+// freeCardsCache 缓存逐张卡明细（按 档位|账号UID|包codes 分键）。
 //
 // get-user-resource-free-packages 一次返回 77KB（81 张卡），而面板 5 秒一刷——
-// 每轮都真调等于自己 DDoS 自己的账号。60 秒足够：卡是每天发的，不会秒变。
+// 每轮都真调等于自己 DDoS 自己的账号。卡是每天发的，TTL 取 5 分钟（与主面板
+// 账号实时缓存一致），平时轮询全部命中内存。
+//
+// 时间戳按 key 各记各的：旧实现是一个全局 at、两侧共用——面板每轮先处理
+// 国内，TTL 到期后总是国内触发刷新并把 at 顶新，国际的卡明细因此永远读旧缓存。
 var freeCardsCache struct {
-	mu     sync.Mutex
-	at     time.Time
-	bySide map[string][]usage.FreeCard
+	mu    sync.Mutex
+	byKey map[string]freeCardsEntry
 }
 
-const freeCardsTTL = 60 * time.Second
+type freeCardsEntry struct {
+	at    time.Time
+	cards []usage.FreeCard
+}
+
+const freeCardsTTL = 5 * time.Minute
+
+// freeCardsCacheKey 是面板逐张卡缓存的键：档位 + 主账号 UID + 排序后的包 codes。
+// 带 UID 与 codes 是为了主账号切换或包列表变化后不会在 TTL 内继续拿上一个账号的卡。
+func freeCardsCacheKey(side, uid string, codes []string) string {
+	sorted := append([]string(nil), codes...)
+	sort.Strings(sorted)
+	return side + "|" + uid + "|" + strings.Join(sorted, ",")
+}
 
 // freeCards 返回某一侧的逐张卡明细；取不到就退回空（面板只少显示细节）。
-//
-// 缓存键带主账号 UID 与本次请求的 codes：主账号切换或包列表变化后，
-// TTL 内不会继续拿上一个账号的卡（旧实现只按 side 存，60 秒内会串）。
 func (s *Server) freeCards(side string, codes []string) []usage.FreeCard {
 	if len(codes) == 0 {
 		return nil
@@ -269,17 +283,18 @@ func (s *Server) freeCards(side string, codes []string) []usage.FreeCard {
 	if s.freeCardsFn != nil {
 		return s.freeCardsFn(side, codes)
 	}
-	key := side + "|" + strings.Join(codes, ",")
-	if acc := s.liveAccounts()[side]; acc != nil && acc.UID != "" {
-		key = side + "|" + acc.UID + "|" + strings.Join(codes, ",")
+	uid := ""
+	if acc := s.liveAccounts()[side]; acc != nil {
+		uid = acc.UID
 	}
+	key := freeCardsCacheKey(side, uid, codes)
 	freeCardsCache.mu.Lock()
-	defer freeCardsCache.mu.Unlock()
-	if time.Since(freeCardsCache.at) < freeCardsTTL {
-		if v, ok := freeCardsCache.bySide[key]; ok {
-			return v
-		}
+	if e, ok := freeCardsCache.byKey[key]; ok && time.Since(e.at) < freeCardsTTL {
+		cp := append([]usage.FreeCard(nil), e.cards...)
+		freeCardsCache.mu.Unlock()
+		return cp
 	}
+	freeCardsCache.mu.Unlock()
 	id := variant.CN
 	if side == "intl" {
 		id = variant.Intl
@@ -288,23 +303,28 @@ func (s *Server) freeCards(side string, codes []string) []usage.FreeCard {
 	if err != nil {
 		return nil
 	}
-	if freeCardsCache.bySide == nil {
-		freeCardsCache.bySide = make(map[string][]usage.FreeCard, 2)
-	}
-	freeCardsCache.bySide[key] = cards
-	freeCardsCache.at = time.Now()
+	storeFreeCards(side, uid, codes, cards)
 	return cards
 }
 
-// invalidateFreeCardsCache 清空面板逐张卡缓存。
+// storeFreeCards 把逐张卡明细写进面板缓存。
 //
-// 主面板「刷新账号额度」（/api/accounts/quota?refresh=1）强制重拉主账号
-// 数据后调用：面板下一次 5 秒轮询就会拿到与主面板一致的新卡明细，而不是
-// 继续显示最长 60 秒前的旧值（2026-12-31 用户：两处额度数字对不上）。
-func invalidateFreeCardsCache() {
+// 两个调用方：面板自己拉完写入；主面板「刷新账号额度」（refresh=1）对主账号
+// 强制重拉后也直接写回这里——面板下一轮轮询直接命中，不再为同一份数据重拉
+// 一次 77KB 的明细接口（2026-12-31 用户：请求太大不太好）。
+func storeFreeCards(side, uid string, codes []string, cards []usage.FreeCard) {
+	if len(codes) == 0 || len(cards) == 0 {
+		return
+	}
+	key := freeCardsCacheKey(side, uid, codes)
 	freeCardsCache.mu.Lock()
-	freeCardsCache.bySide = nil
-	freeCardsCache.at = time.Time{}
+	if freeCardsCache.byKey == nil {
+		freeCardsCache.byKey = map[string]freeCardsEntry{}
+	}
+	freeCardsCache.byKey[key] = freeCardsEntry{
+		at:    time.Now(),
+		cards: append([]usage.FreeCard(nil), cards...),
+	}
 	freeCardsCache.mu.Unlock()
 }
 

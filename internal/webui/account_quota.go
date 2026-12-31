@@ -124,6 +124,16 @@ func (s *Server) handleAccountsQuota(w http.ResponseWriter, r *http.Request) {
 						v.CardsErr = cerr.Error()
 					} else {
 						v.Cards = cards
+						// 主账号的卡明细刚强制重拉过：直接写回面板的卡缓存（同一
+						// 主账号凭据、同一个上游接口），面板下一轮轮询直接命中，
+						// 不再为同一份数据重拉一次 77KB 的明细接口。
+						if force && v.IsMain && len(cards) > 0 {
+							uid := acc.UID
+							if live.UID != "" {
+								uid = live.UID
+							}
+							storeFreeCards(string(j.side), uid, codes, cards)
+						}
 					}
 				}
 				v.ModelCount = len(live.Models)
@@ -136,6 +146,11 @@ func (s *Server) handleAccountsQuota(w http.ResponseWriter, r *http.Request) {
 				// 强制刷新拿到新鲜数据后写回同一份快照，面板下一轮 5 秒轮询就
 				// 和这里对齐，不再一边 3,113.44/3,798、一边 684/3,798。
 				if force && v.IsMain && !live.Stale && live.Err == "" {
+					// UID 为空时补账号池里的 UID：写回快照与上面写回卡缓存
+					// 用同一个 UID，面板按 UID 分键才能命中同一份缓存。
+					if live.UID == "" {
+						live.UID = acc.UID
+					}
 					s.storeLiveAccount(j.side, live)
 				}
 			}
@@ -143,12 +158,6 @@ func (s *Server) handleAccountsQuota(w http.ResponseWriter, r *http.Request) {
 		}(i, j)
 	}
 	wg.Wait()
-
-	// 主账号的逐张卡明细也在上面强制重拉过；面板的卡缓存（60 秒）要一起失效，
-	// 否则它还会继续显示刷新前的卡与到期时间。
-	if force {
-		invalidateFreeCardsCache()
-	}
 
 	// 国内在前、国际在后；同侧主账号排最前。
 	sideOrder := map[string]int{"cn": 0, "intl": 1}
