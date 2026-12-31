@@ -221,7 +221,7 @@ func runSQLite(rt runtimePaths, spec sqliteSpec) (sqliteResult, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, rt.exe, scriptPath, specPath)
-	cmd.Env = append(envWithout(os.Environ(), nodeModeEnv), nodeModeEnv+"=1")
+	cmd.Env = childEnv()
 	hideWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
@@ -230,17 +230,22 @@ func runSQLite(rt runtimePaths, spec sqliteSpec) (sqliteResult, error) {
 
 	if err := cmd.Run(); err != nil {
 		// 脚本自身的失败会以 JSON 写进 stdout，能解析就优先用它；
-		// 走到这里说明连脚本都没跑起来，此时 stderr 信息量最大。
+		// 走到这里说明连脚本都没跑起来。Electron 以 Node 模式启动失败时
+		// 往往只有退出码（如 exit status 5）、stderr 为空，把 stdout/stderr
+		// 都带上，界面才能看到线索。
 		if res, perr := parseResult(stdout.Bytes()); perr == nil {
 			if res.Error != "" {
 				return sqliteResult{}, errors.New(res.Error)
 			}
 		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
+		msg := err.Error()
+		if s := strings.TrimSpace(stderr.String()); s != "" {
+			msg += "；stderr: " + s
 		}
-		return sqliteResult{}, fmt.Errorf("数据库脚本执行失败: %s", head(msg, 300))
+		if s := strings.TrimSpace(stdout.String()); s != "" {
+			msg += "；stdout: " + s
+		}
+		return sqliteResult{}, fmt.Errorf("数据库脚本执行失败: %s", head(msg, 400))
 	}
 
 	res, err := parseResult(stdout.Bytes())
@@ -272,20 +277,49 @@ func parseResult(raw []byte) (sqliteResult, error) {
 	return sqliteResult{}, errors.New("数据库脚本没有输出可解析的结果")
 }
 
-// envWithout 复制一份环境变量并去掉指定键。
+// childEnvKeep 是允许传给数据库子进程的系统级环境变量白名单。
 //
-// 不能直接把新值 append 到末尾了事：Windows 的环境变量名不区分大小写，
-// 而 exec 对重复键取哪个值并无保证。留着旧值可能让 ELECTRON_RUN_AS_NODE
-// 失效，Electron 就当成正常 GUI 启动——表现是脚本永不返回，卡到超时。
-func envWithout(env []string, key string) []string {
-	out := make([]string, 0, len(env)+1)
+// 子进程只需要系统变量（SystemRoot、TEMP、USERPROFILE…）和它自己的 Node 开关。
+// wbmux 若从 WorkBuddy 的终端/会话环境启动，会继承上百个 CODEBUDDY_* /
+// WORKBUDDY_* / SANDBOX_* / MSYS_* 等宿主变量以及 NODE_OPTIONS、ELECTRON_* 开关：
+// 这些与 Electron 以 Node 模式跑 sqlite.js 无关，还可能干扰它（如 NODE_OPTIONS
+// 指向宿主 shim）。白名单只负责不把它们传下去。
+//
+// 注意：从 agent 工具直接启动的 wbmux gui 实例，任何子进程都会立刻 exit 5
+// （2026-12-30 实测，与子进程环境无关）；正确启动方式是经 explorer.exe 跑批处理。
+var childEnvKeep = map[string]bool{
+	"ALLUSERSPROFILE": true, "APPDATA": true, "COMMONPROGRAMFILES": true,
+	"COMMONPROGRAMFILES(X86)": true, "COMMONPROGRAMW6432": true, "COMPUTERNAME": true,
+	"COMSPEC": true, "HOMEDRIVE": true, "HOMEPATH": true, "LOCALAPPDATA": true,
+	"LOGONSERVER": true, "NUMBER_OF_PROCESSORS": true, "OS": true, "PATH": true,
+	"PATHEXT": true, "PROCESSOR_ARCHITECTURE": true, "PROCESSOR_IDENTIFIER": true,
+	"PROCESSOR_LEVEL": true, "PROCESSOR_REVISION": true, "PROGRAMDATA": true,
+	"PROGRAMFILES": true, "PROGRAMFILES(X86)": true, "PROGRAMW6432": true,
+	"PUBLIC": true, "SESSIONNAME": true, "SYSTEMDRIVE": true, "SYSTEMROOT": true,
+	"TEMP": true, "TMP": true, "USERDOMAIN": true, "USERDOMAIN_ROAMINGPROFILE": true,
+	"USERNAME": true, "USERPROFILE": true, "WINDIR": true, "ONEDRIVE": true,
+	"ONEDRIVECONSUMER": true, "PSMODULEPATH": true,
+}
+
+// childEnv 构造数据库子进程的环境变量：系统级白名单 + ELECTRON_RUN_AS_NODE=1。
+//
+// 不能把 ELECTRON_RUN_AS_NODE=1 直接 append 到原环境末尾了事：Windows 环境变量名
+// 不区分大小写，exec 对重复键取哪个值并无保证；留着旧值（如 ELECTRON_RUN_AS_NODE=0）
+// 可能让该开关失效，Electron 就当成正常 GUI 启动——脚本永不返回。
+func childEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(childEnvKeep)+1)
 	for _, kv := range env {
-		if i := strings.IndexByte(kv, '='); i > 0 && strings.EqualFold(kv[:i], key) {
+		i := strings.IndexByte(kv, '=')
+		if i <= 0 {
+			continue // Windows 伪变量（=C: / =ExitCode）不带
+		}
+		if !childEnvKeep[strings.ToUpper(kv[:i])] {
 			continue
 		}
 		out = append(out, kv)
 	}
-	return out
+	return append(out, nodeModeEnv+"=1")
 }
 
 // head 截断过长文本，避免把整屏 stderr 塞进界面。
