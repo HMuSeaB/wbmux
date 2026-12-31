@@ -1360,7 +1360,11 @@
         live.slice(5).forEach(function (g) { restSum += g.total - g.used; });
 
         live.slice(0, 5).forEach(function (g) {
-          var pct = g.total > 0 ? Math.max(0, Math.min(100, (g.total - g.used) / g.total * 100)) : 0;
+          // 进度条与右侧「已用 / 总量」同向：条宽 = 已用比例，消耗越多条越长
+          // （2026-12-31 用户：286/375 已用 76%，旧条按剩余画只有 24%，看着像没怎么用）。
+          // 低额度告警仍按剩余比例判断。
+          var remainPct = g.total > 0 ? Math.max(0, Math.min(100, (g.total - g.used) / g.total * 100)) : 0;
+          var usedPct = 100 - remainPct;
           var cardEl = document.createElement("div");
           cardEl.className = "qcard";
 
@@ -1377,8 +1381,8 @@
           var cb = document.createElement("div");
           cb.className = "qbar";
           var cf = document.createElement("i");
-          cf.style.width = pct + "%";
-          if (pct < 20) cf.className = "low";
+          cf.style.width = usedPct + "%";
+          if (remainPct < 20) cf.className = "low";
           cb.appendChild(cf);
 
           var ct = document.createElement("span");

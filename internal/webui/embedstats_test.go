@@ -831,3 +831,23 @@ func TestEmbedCreditGroupsHideExhausted(t *testing.T) {
 		t.Error("面板不应把余额为 0 的未到期卡也列出")
 	}
 }
+
+// TestEmbedCardBarShowsUsedShare 钉住逐张卡的进度条语义：条宽 = 已用比例，
+// 与右侧「已用 / 总量」同向（2026-12-31 用户：286/375 已用 76%，旧条按剩余
+// 画只有 24%，看着像没怎么用）；低额度告警仍按剩余比例判断。
+func TestEmbedCardBarShowsUsedShare(t *testing.T) {
+	raw, err := assets.ReadFile("assets/embed.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	for _, want := range []string{
+		"var usedPct = 100 - remainPct;",
+		`cf.style.width = usedPct + "%";`,
+		`if (remainPct < 20) cf.className = "low";`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("面板逐张卡进度条应显示已用比例（与「已用 / 总量」同向），缺少：%q", want)
+		}
+	}
+}
