@@ -249,6 +249,25 @@ func cmdGUI(args []string) error {
 	defer srv.Shutdown()
 	guiLog("服务已启动 addr=%s", srv.Addr())
 
+	// promptc 数据面托管：配了 promptcDir 时，wbmux 常驻维持一个 promptc
+	// serve（~/.promptc/run.json 探到用户自己起的就不动），退出时关掉自己
+	// 拉起的那个。这样用户只开 wbmux 就能看到顶栏「印谱」，不必再手动启动
+	// prompt-compiler。
+	pctx, pcancel := context.WithCancel(context.Background())
+	pdone := make(chan struct{})
+	go func() {
+		promptc.KeepRunning(pctx, cfg.PromptcDir, 5*time.Second, guiLog)
+		close(pdone)
+	}()
+	defer func() {
+		pcancel()
+		<-pdone
+	}()
+	go func() {
+		<-srv.Done()
+		pcancel()
+	}()
+
 	// 常驻把嵌入面板推进 WorkBuddy：客户端重启、面板升级、令牌轮换都会
 	// 被每 3 秒一次的巡检自动补上。客户端没带调试端口时静默跳过。
 	go func() {

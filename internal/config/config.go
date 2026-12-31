@@ -96,6 +96,13 @@ type Config struct {
 	// （那一次仍然需要重启客户端，界面会明说）。
 	GUIAddr string `json:"guiAddr,omitempty"`
 
+	// PromptcDir 指向 prompt-compiler 仓库根目录。非空、且 ~/.promptc/run.json
+	// 探不到活着的 promptc 数据面时，wbmux 图形界面启动会自动拉起
+	// `node scripts/promptc.mjs serve`，退出时一并关掉——用户只开 wbmux
+	// 就能点亮顶栏「印谱」入口，不必再手动启动 promptc。
+	// 留空（默认）表示不托管；用户自己起过 promptc serve 时也不会重复拉起。
+	PromptcDir string `json:"promptcDir,omitempty"`
+
 	// Providers 是"自备 key"（BYOK）的提供方卡片列表。
 	//
 	// # 为什么需要它
