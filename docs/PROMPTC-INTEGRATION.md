@@ -40,6 +40,7 @@
 ```
 
 - 留空或删掉：不托管，需要手动 `node scripts/promptc.mjs serve`（或双击 `promptc-serve.bat`）。手动起了之后 wbmux 守护照样能发现并点亮印谱。
+- 想直接在浏览器里看《画布与透镜》：双击 prompt-compiler 根目录的 `promptc-ui.bat`（`promptc ui`）。已有活着的实例（包括 wbmux 托管的那一个）会直接复用打开，不会重复起服务抢 `run.json`；没有才新起。
 - 端口每次随机（`--port 0`），重启换端口/令牌由 `TagFor` 自动重注入，不需要重启 WorkBuddy。
 
 ## 速查
