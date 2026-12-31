@@ -851,3 +851,25 @@ func TestEmbedCardBarShowsUsedShare(t *testing.T) {
 		}
 	}
 }
+
+// TestUsagePanelQuotaBarsUseUsedShare 钉住大面板三处积分包条的口径：条宽 =
+// 已用比例、文字「已用 / 总量」，与小面板逐张卡一致（2026-12-31 用户：
+// 按剩余画时剩 94% 的条快满、剩 23% 的条很短，逻辑不通）。
+func TestUsagePanelQuotaBarsUseUsedShare(t *testing.T) {
+	raw, err := assets.ReadFile("assets/js/08-usage.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(raw)
+	for _, want := range []string{
+		"积分包用量",
+		"国际积分包用量",
+		`"已用 " + formatCreditNum(used)`,
+		`(p.total || 0) - (p.remain || 0)`,
+		`"积分包合计已用 "`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("大面板积分包条应按已用比例绘制（与「已用 / 总量」同向），缺少：%q", want)
+		}
+	}
+}

@@ -2177,18 +2177,21 @@
 
     // 国内积分包
     var cnSecPackages = el("div", {});
-    cnSecPackages.appendChild(el("div", { class: "dash-sec-title", text: "积分包余量" }));
+    cnSecPackages.appendChild(el("div", { class: "dash-sec-title", text: "积分包用量" }));
     if (!cnPkgs.length) {
       cnSecPackages.appendChild(el("div", { class: "hint", text: "包月制无独立积分包消耗限制，全功能畅用。" }));
     } else {
       cnPkgs.slice(0, 5).forEach(function (p) {
-        var pct = p.total > 0 ? Math.round(p.remain / p.total * 100) : 0;
+        // 条宽 = 已用比例，与右侧「已用 / 总量」同向：消耗越多条越长
+        // （2026-12-31 用户：按剩余画时剩 94% 像快用完、剩 23% 像只用了 23%）。
+        var used = Math.max(0, (p.total || 0) - (p.remain || 0));
+        var pct = p.total > 0 ? Math.round(used / p.total * 100) : 0;
         cnSecPackages.appendChild(el("div", { class: "bar-row" }, [
           el("span", { class: "bar-name", title: p.code, text: "积分包 …" + p.code.slice(-6) }),
           el("span", { class: "bar-track" }, [
             el("span", { class: "bar-fill cn", style: "width:" + Math.max(1.5, pct) + "%" })
           ]),
-          el("span", { class: "bar-num", text: formatCreditNum(p.remain) + " / " + formatCreditNum(p.total) + " " + (p.unit || "") })
+          el("span", { class: "bar-num", text: "已用 " + formatCreditNum(used) + " / " + formatCreditNum(p.total) + " " + (p.unit || "") })
         ]));
       });
     }
@@ -2313,12 +2316,14 @@
 
     // 国际积分包
     var intlSecPackages = el("div", {});
-    intlSecPackages.appendChild(el("div", { class: "dash-sec-title", text: "国际积分包余量" }));
+    intlSecPackages.appendChild(el("div", { class: "dash-sec-title", text: "国际积分包用量" }));
     if (!intlPkgs.length) {
       intlSecPackages.appendChild(el("div", { class: "hint", text: "暂无有效积分包数据" }));
     } else {
       intlPkgs.slice(0, 5).forEach(function (p) {
-        var pct = p.total > 0 ? Math.round(p.remain / p.total * 100) : 0;
+        // 条宽与包名百分比都按已用算，与右侧「已用 / 总量」同向。
+        var used = Math.max(0, (p.total || 0) - (p.remain || 0));
+        var pct = p.total > 0 ? Math.round(used / p.total * 100) : 0;
         // 包名要给"是什么包"，只给 code 尾巴（…h4Nl0）对用户没意义。
         // kind 是 bonus / subscription，转成中文；百分比也标出来，
         // 免得和上面"全部包合计"的百分比混淆。
@@ -2328,7 +2333,7 @@
           el("span", { class: "bar-track" }, [
             el("span", { class: "bar-fill intl", style: "width:" + Math.max(1.5, pct) + "%" })
           ]),
-          el("span", { class: "bar-num", text: formatCreditNum(p.remain) + " / " + formatCreditNum(p.total) + " " + (p.unit || "") })
+          el("span", { class: "bar-num", text: "已用 " + formatCreditNum(used) + " / " + formatCreditNum(p.total) + " " + (p.unit || "") })
         ]));
       });
     }
@@ -2733,12 +2738,15 @@
         row.appendChild(el("div", { class: "hint", style: "margin:6px 0 0",
           text: "额度读取失败：" + (a.err || "凭据不可用或网络异常") + "（可稍后点右上角「刷新账号额度」重试）" }));
       } else if (a.packages && a.packages.length) {
+        var accUsed = Math.max(0, (a.total || 0) - (a.remain || 0));
         row.appendChild(el("div", { class: "hint", style: "margin:6px 0 4px",
-          text: "积分包合计剩余 " + formatCreditNum(a.remain) + " / " + formatCreditNum(a.total) +
+          text: "积分包合计已用 " + formatCreditNum(accUsed) + " / " + formatCreditNum(a.total) +
             " · 可用模型 " + (a.modelCount || 0) + " 个" +
             (a.freeModelCount ? "（限免 " + a.freeModelCount + "）" : "") }));
         a.packages.slice(0, 6).forEach(function (p) {
-          var pct = p.total > 0 ? Math.round(p.remain / p.total * 100) : 0;
+          // 条宽 = 已用比例，与右侧「已用 / 总量」同向（与小面板逐张卡同一口径）。
+          var used = Math.max(0, (p.total || 0) - (p.remain || 0));
+          var pct = p.total > 0 ? Math.round(used / p.total * 100) : 0;
           var fallbackKind = p.kind === "subscription" ? "订阅包" : (p.kind === "bonus" ? "赠送包" : "积分包");
           var pname = p.name || (fallbackKind + (p.code ? " …" + String(p.code).slice(-6) : ""));
           row.appendChild(el("div", { class: "bar-row" }, [
@@ -2746,7 +2754,7 @@
             el("span", { class: "bar-track" }, [
               el("span", { class: "bar-fill " + (isCN ? "cn" : "intl"), style: "width:" + Math.max(1.5, pct) + "%" })
             ]),
-            el("span", { class: "bar-num", text: formatCreditNum(p.remain) + " / " + formatCreditNum(p.total) + " " + (p.unit || "") })
+            el("span", { class: "bar-num", text: "已用 " + formatCreditNum(used) + " / " + formatCreditNum(p.total) + " " + (p.unit || "") })
           ]));
           var expInfo = quotaPackageExpiryLine(p, a.cards, a.cardsErr);
           if (expInfo) {
