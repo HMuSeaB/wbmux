@@ -9,7 +9,8 @@
 - v1.28.0 之后、v1.29.0 收录的主线：
   - `0569540`、`bf6c5f8` 账号额度页强制刷新后写回共享快照与面板卡缓存，小面板与主面板额度/赠送卡对齐（卡缓存按 档位|UID|codes 分键、单键 TTL）
   - `3059b0a`、`5fc8071` 账号额度页与嵌入面板的额度条改按已用占比绘制，与「已用 / 总额」标签一致
-  - `fb07426`、`5898199` SQLite 辅助子进程环境：Windows 只透传系统白名单；抽出共享 `internal/sqliteenv`，macOS / Linux 保留用户环境、只剥掉 Electron/Node 与宿主会话变量；`5c91d70` 补 `promptc_test.go` gofmt
+  - `fb07426`、`5898199`、`4471e22` SQLite 辅助子进程环境：Windows 只透传系统白名单；抽出共享 `internal/sqliteenv`，macOS / Linux 保留用户环境、只剥掉 Electron/Node 与宿主会话变量（含 `WBNET_` 前缀）；`5c91d70` 补 `promptc_test.go` gofmt
+  - `781e27a` `TestDetectCurrent` 同 mtime 偶发失败修复（old-session 改 3 小时前，DetectRecent 断言稳定）
   - `b17394b`、`3371094`、`a292392` promptc 联动（默认关闭）：配置 `promptcDir` 后顶栏加「印谱」入口，wbmux 自动托管 `promptc serve`；`d662647` 更新 v1.29.0 公告
   - 文档：`f17064f`、`54f9c24` promptc 集成说明，`7e9687a` 修正 exit 5 启动备注
 - v1.27.0 之后已随 v1.28.0 发布的主线：
