@@ -188,6 +188,9 @@ func TestDetectCurrent(t *testing.T) {
 	}
 
 	// 都超过 30 分钟窗口 → 不该认成"当前对话"。
+	// old 要比 new 更旧：两个文件若同一 mtime，DetectRecent 遇到 mt 相等时
+	// 取先遍历到的那个（map 顺序随机），断言会变成偶发失败。
+	_ = os.Chtimes(oldP, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
 	_ = os.Chtimes(newP, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
 	if _, err := DetectCurrent(func(Vendor) string { return root }, 0); err == nil {
 		t.Fatal("超过活跃窗口该报错")
