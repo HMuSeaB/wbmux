@@ -34,6 +34,10 @@ func TestAnnouncementIncludedInIndexPage(t *testing.T) {
 		"429 / 402",
 		"仅本次请求换号",
 		"额度 / 用量 / 操作 / 会话",
+		"promptcDir",
+		"「印谱」胶囊",
+		"按已用占比",
+		"SQLite 子进程",
 	}
 	for _, w := range wants {
 		if !strings.Contains(html, w) {

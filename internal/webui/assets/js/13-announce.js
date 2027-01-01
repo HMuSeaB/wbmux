@@ -10,7 +10,7 @@
   //
   // 关闭后写入 localStorage（按公告 ID 记），同一版本不再自动弹；侧边栏的
   // 「更新公告」按钮随时可以再次打开。公告内容更新时同步改 ANNOUNCE_ID。
-  var ANNOUNCE_ID = "v1.28.0";
+  var ANNOUNCE_ID = "v1.29.0";
   var ANNOUNCE_SEEN_KEY = "wbmux.announcement.seen";
   var COMPAT_MODAL_ID = "compat-modal";
 
@@ -152,6 +152,9 @@
 
     // 2. 本次更新重点
     body.appendChild(annSection("② 近期功能更新", [
+      ["印谱入口（新增，默认关闭）：在 ~/.wbmux/config.json 配置 promptcDir 后，客户端右上角额外出现「印谱」胶囊，点击直接打开 prompt-compiler 面板；wbmux 会自动托管 promptc serve，不配置时零变化"],
+      ["额度一致：账号额度页点「刷新」后小面板同步最新额度与赠送卡；额度条改为按已用占比绘制，与「已用 / 总额」标签一致"],
+      ["数据库脚本环境：会话迁移与数据导入的 SQLite 子进程改用系统环境（macOS / Linux 保留用户环境），不再受宿主会话变量干扰"],
       ["记忆库（新增）：把本机 WorkBuddy（国内 / 国际）与 Claude Code 的会话日志只读索引进本地 SQLite（FTS5 全文索引），支持关键词搜索与原文预览；也可用 ", el("code", { text: "wbmux memory mcp" }), " 把历史会话当长期记忆接给 Agent（原侧边栏「数据导入」入口已由记忆库取代）"],
       ["会话中心：按体量给会话打标（大上下文 / 媒体多 / 超大文件）并自动勾选候选；「清理已选」先预演清单、执行前备份数据库、正文移入回收站，也可勾选「永久删除（不进回收站）」并二次确认"],
       ["会话交接：一键把当前对话提炼成交接文档（保存到 ~/.wbmux/handoffs/）并复制短提示词；小面板可查看、删除与清理旧交接，优先识别客户端里正打开的对话，切回几小时前的会话也能交接"],
