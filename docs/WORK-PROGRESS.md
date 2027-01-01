@@ -1,11 +1,17 @@
-# wbmux 工作进度（2026-12-30 整理）
+# wbmux 工作进度（2027-01-01 更新）
 
 数据来源：`D:/4rchive/Code/wbmux` 项目下的 19 个 WorkBuddy 会话（12 个有本地正文，7 个正文已不在本机，仅剩标题/时间），
 结合 git 提交与发布 tag 归纳。会话摘要由 `internal/sessions` 的交接提取逻辑生成（临时目录），未改动原会话。
 
 ## 当前状态
 
-- 最新发布：**v1.28.0**（2026-12-31，`14ce429`）。
+- 最新发布：**v1.29.0**（2027-01-01）。
+- v1.28.0 之后、v1.29.0 收录的主线：
+  - `0569540`、`bf6c5f8` 账号额度页强制刷新后写回共享快照与面板卡缓存，小面板与主面板额度/赠送卡对齐（卡缓存按 档位|UID|codes 分键、单键 TTL）
+  - `3059b0a`、`5fc8071` 账号额度页与嵌入面板的额度条改按已用占比绘制，与「已用 / 总额」标签一致
+  - `fb07426`、`5898199` SQLite 辅助子进程环境：Windows 只透传系统白名单；抽出共享 `internal/sqliteenv`，macOS / Linux 保留用户环境、只剥掉 Electron/Node 与宿主会话变量；`5c91d70` 补 `promptc_test.go` gofmt
+  - `b17394b`、`3371094`、`a292392` promptc 联动（默认关闭）：配置 `promptcDir` 后顶栏加「印谱」入口，wbmux 自动托管 `promptc serve`；`d662647` 更新 v1.29.0 公告
+  - 文档：`f17064f`、`54f9c24` promptc 集成说明，`7e9687a` 修正 exit 5 启动备注
 - v1.27.0 之后已随 v1.28.0 发布的主线：
   - `78c511c` 会话画像 / 勾选清理 / 落盘交接（含交接去重）
   - `8c537c5`、`f9b8808` 多国际账号 429/402 故障转移（默认仅本次请求换号，可勾选切主账号）
@@ -61,7 +67,7 @@
 
 ## 待办 / 备注
 
-- v1.28.0 已发布（`14ce429`，tag 与 main 均已推送）。
+- v1.28.0 曾发布（`14ce429`）；v1.29.0 为 2027-01-01 新版本（含 promptc 印谱入口与上述修复）。
 - 故障转移默认 B（仅本次请求换号、不改主账号），可在设置页勾选或 `config.json` 设 `"failoverSwitchActive": true` 切到 A（同时切主账号）。
 - 从 agent 工具（Bash / PowerShell `Start-Process`）直接启动的 `wbmux gui`，其任何子进程都会立刻 exit 5（`/api/sessions`、`/api/checkin` 报错），**与 `ELECTRON_RUN_AS_NODE` / `NODE_OPTIONS` 等环境变量无关**（2026-12-30 实测，白名单清洗后仍复现）；正确做法是经 `explorer.exe` 运行启动批处理（`start "" wbmux.exe gui`），这样启动的实例 `/api/sessions?refresh=1` 无 warnings（346 条）。
 - 5.14+ 暂不适配：CDP 解锁会撞 Electron 内嵌 asar 哈希校验；继续停留在 5.13.2。
