@@ -55,7 +55,9 @@ func TestLookupHealthyServer(t *testing.T) {
 
 	url := ts.URL + "/ui/atelier?t=tok123"
 	orig := runFile
-	runFile = func() (string, error) { return writeRunFile(t, t.TempDir(), fmt.Sprintf(`{"url":%q,"origin":%q,"token":"tok123","pid":1}`, url, ts.URL)), nil }
+	runFile = func() (string, error) {
+		return writeRunFile(t, t.TempDir(), fmt.Sprintf(`{"url":%q,"origin":%q,"token":"tok123","pid":1}`, url, ts.URL)), nil
+	}
 	defer func() { runFile = orig }()
 
 	if got := Lookup(); got != url {
