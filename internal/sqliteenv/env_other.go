@@ -30,7 +30,7 @@ var dropKeys = map[string]bool{
 	"NO_PROXY":                     true,
 }
 
-var dropPrefixes = []string{"CODEBUDDY_", "WORKBUDDY_", "SANDBOX_"}
+var dropPrefixes = []string{"CODEBUDDY_", "WORKBUDDY_", "SANDBOX_", "WBNET_"}
 
 // ChildEnv 构造数据库子进程的环境变量：保留用户环境、剥掉宿主注入项，
 // 再追加恰好一个 ELECTRON_RUN_AS_NODE=1。
