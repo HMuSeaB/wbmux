@@ -16,6 +16,7 @@ import (
 	_ "embed"
 
 	"github.com/HMuSeaB/wbmux/internal/config"
+	"github.com/HMuSeaB/wbmux/internal/sqliteenv"
 	"github.com/HMuSeaB/wbmux/internal/variant"
 )
 
@@ -24,9 +25,6 @@ var sqliteScript []byte
 
 // sqliteSeq 是临时脚本文件的唯一序号，见 runSQLite 里的说明。
 var sqliteSeq atomic.Uint64
-
-// nodeModeEnv 是让 Electron 主程序退化成普通 Node 运行时的开关。
-const nodeModeEnv = "ELECTRON_RUN_AS_NODE"
 
 // Row 是 sessions 表里的一行会话索引，字段与建表语句逐列对应。
 //
@@ -221,7 +219,7 @@ func runSQLite(rt runtimePaths, spec sqliteSpec) (sqliteResult, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, rt.exe, scriptPath, specPath)
-	cmd.Env = childEnv()
+	cmd.Env = sqliteenv.ChildEnv()
 	hideWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
@@ -275,51 +273,6 @@ func parseResult(raw []byte) (sqliteResult, error) {
 		}
 	}
 	return sqliteResult{}, errors.New("数据库脚本没有输出可解析的结果")
-}
-
-// childEnvKeep 是允许传给数据库子进程的系统级环境变量白名单。
-//
-// 子进程只需要系统变量（SystemRoot、TEMP、USERPROFILE…）和它自己的 Node 开关。
-// wbmux 若从 WorkBuddy 的终端/会话环境启动，会继承上百个 CODEBUDDY_* /
-// WORKBUDDY_* / SANDBOX_* / MSYS_* 等宿主变量以及 NODE_OPTIONS、ELECTRON_* 开关：
-// 这些与 Electron 以 Node 模式跑 sqlite.js 无关，还可能干扰它（如 NODE_OPTIONS
-// 指向宿主 shim）。白名单只负责不把它们传下去。
-//
-// 注意：从 agent 工具直接启动的 wbmux gui 实例，任何子进程都会立刻 exit 5
-// （2026-12-30 实测，与子进程环境无关）；正确启动方式是经 explorer.exe 跑批处理。
-var childEnvKeep = map[string]bool{
-	"ALLUSERSPROFILE": true, "APPDATA": true, "COMMONPROGRAMFILES": true,
-	"COMMONPROGRAMFILES(X86)": true, "COMMONPROGRAMW6432": true, "COMPUTERNAME": true,
-	"COMSPEC": true, "HOMEDRIVE": true, "HOMEPATH": true, "LOCALAPPDATA": true,
-	"LOGONSERVER": true, "NUMBER_OF_PROCESSORS": true, "OS": true, "PATH": true,
-	"PATHEXT": true, "PROCESSOR_ARCHITECTURE": true, "PROCESSOR_IDENTIFIER": true,
-	"PROCESSOR_LEVEL": true, "PROCESSOR_REVISION": true, "PROGRAMDATA": true,
-	"PROGRAMFILES": true, "PROGRAMFILES(X86)": true, "PROGRAMW6432": true,
-	"PUBLIC": true, "SESSIONNAME": true, "SYSTEMDRIVE": true, "SYSTEMROOT": true,
-	"TEMP": true, "TMP": true, "USERDOMAIN": true, "USERDOMAIN_ROAMINGPROFILE": true,
-	"USERNAME": true, "USERPROFILE": true, "WINDIR": true, "ONEDRIVE": true,
-	"ONEDRIVECONSUMER": true, "PSMODULEPATH": true,
-}
-
-// childEnv 构造数据库子进程的环境变量：系统级白名单 + ELECTRON_RUN_AS_NODE=1。
-//
-// 不能把 ELECTRON_RUN_AS_NODE=1 直接 append 到原环境末尾了事：Windows 环境变量名
-// 不区分大小写，exec 对重复键取哪个值并无保证；留着旧值（如 ELECTRON_RUN_AS_NODE=0）
-// 可能让该开关失效，Electron 就当成正常 GUI 启动——脚本永不返回。
-func childEnv() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(childEnvKeep)+1)
-	for _, kv := range env {
-		i := strings.IndexByte(kv, '=')
-		if i <= 0 {
-			continue // Windows 伪变量（=C: / =ExitCode）不带
-		}
-		if !childEnvKeep[strings.ToUpper(kv[:i])] {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return append(out, nodeModeEnv+"=1")
 }
 
 // head 截断过长文本，避免把整屏 stderr 塞进界面。
